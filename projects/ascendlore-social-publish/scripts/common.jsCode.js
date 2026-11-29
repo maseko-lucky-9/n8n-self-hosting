@@ -1,0 +1,394 @@
+// ---- shared prelude: build-workflow.js inlines this file at the top of every Code node
+// (a line `// @include common.jsCode.js`). Canonical source: scripts/common.jsCode.js.
+//
+// Per-clip, per-platform state lives in <job folder>/.claims/ as plain files, so a re-run
+// can never double-post and each platform decides on its own:
+//   <clip>.<platform>.attempt-<n>.json   written (O_EXCL) BEFORE the upload starts, rewritten
+//                                        with the outcome after it. n is the attempt number.
+//   <clip>.<platform>.posted.json        written AFTER the platform accepted the upload.
+//   <clip>.<platform>.abandoned.json     written by hand: give this platform up for this clip.
+// A platform is, per clip: posted | abandoned | exhausted (3 attempts used, or a refusal that
+// can never succeed) | ambiguous (an upload may be live: never retried by n8n) | inflight |
+// wait (failed, waiting out RETRY_GAP_MIN) | due.
+//
+// n8n 2.x Code-node sandbox: only fs/path/crypto may be required. No luxon here: SAST has no
+// DST, and Intl is a V8 builtin.
+const fs = require('fs');
+const path = require('path');
+
+const TZ = 'Africa/Johannesburg';
+// DATA_ROOT holds this account's inbox AND its state, so nothing here can touch reelsmith's
+// (/data/reelsmith-inbox, .slots, .state). Syncthing syncs only ascendlore-inbox.
+const DATA_ROOT = '/data';
+const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');            // Syncthing folder; the sidecar's account inbox
+const SLOT_DIR = path.join(DATA_ROOT, '.slots', 'ascendlore');     // outside the synced folder
+const STATE_DIR = path.join(DATA_ROOT, '.state', 'ascendlore');    // outside the synced folder
+const PLATFORMS = ['youtube', 'tiktok']; // run in this order; either one failing never stops the other
+const LABEL = { tiktok: 'TikTok', youtube: 'YouTube' };
+const MAX_ATTEMPTS = 3;         // per platform per clip (owner rule)
+const RETRY_GAP_MIN = 60;       // a failed platform is retried this long after its last attempt
+const STALE_ATTEMPT_MIN = 60;   // an attempt with no outcome after this was interrupted: ambiguous.
+                                // Must stay above the workflow's executionTimeout (2400 s).
+const MIN_BYTES = 1024;         // a clip of 1 KB or less is junk
+const MAX_CLIP_MB = 200;        // the whole file is read into memory for YouTube
+const MAX_NAME_BYTES = 200;
+const NAME_MAX = 255;
+// A subset of the sidecar's file name rule, as reelsmith's Pick Due Clip.
+const NAME_RE = /^(?!\.)[\p{L}\p{N}_. -]{1,251}\.mp4$/u;
+const JOB_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RESOLVED = ['posted', 'abandoned', 'exhausted'];
+const ALERT_MAX_CHARS = 2000;
+// Same columns and order as reelsmith's results.log.csv.
+const HEADER = 'timestamp,filename,title,tiktok_post_id,tiktok_post_url,youtube_video_id,youtube_status,error,tiktok_status\n';
+const helpers = this.helpers;
+const execId = (typeof $execution !== 'undefined' && $execution && $execution.id) ? String($execution.id) : 'manual';
+const nowMs = Date.now();
+const nowIso = new Date(nowMs).toISOString();
+
+const SAST_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+function localParts(ms) { // -> {day: 'YYYY-MM-DD', minutes: minutes since midnight}, both SAST
+  const p = {};
+  for (const x of SAST_FMT.formatToParts(new Date(ms))) p[x.type] = x.value;
+  return { day: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
+}
+const hhmm = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+const minutesBetween = (laterMs, earlierMs) => (laterMs - earlierMs) / 60000;
+
+const safeCode = (v) => (typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v) ? v : '');
+const safeErrorId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : '');
+
+function lstatOrNull(p) {
+  try {
+    return fs.lstatSync(p);
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+// lstat, never stat: a symlinked directory would redirect writes elsewhere.
+function ensureRealDir(p) {
+  fs.mkdirSync(p, { recursive: true });
+  const st = fs.lstatSync(p);
+  if (!st.isDirectory()) throw new Error('not a real directory: ' + p);
+}
+
+function readJson(file) { // -> {data|null, mtimeMs}; a half-written file reads as data null
+  const st = lstatOrNull(file);
+  if (!st || !st.isFile()) return { data: null, mtimeMs: null };
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { data: data && typeof data === 'object' ? data : null, mtimeMs: st.mtimeMs };
+  } catch (e) {
+    return { data: null, mtimeMs: st.mtimeMs };
+  }
+}
+
+// A fresh tmp file (O_EXCL, so a planted symlink is never followed), then rename over the target.
+function writeJsonAtomic(file, obj) {
+  const dir = path.dirname(file);
+  ensureRealDir(dir);
+  const tmp = path.join(dir, `.tmp-${execId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)}-${nowMs}-${Math.random().toString(36).slice(2, 8)}`);
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx' });
+  fs.renameSync(tmp, file);
+}
+
+// O_EXCL create: true when this call created the file, false when it already existed.
+function writeJsonExclusive(file, obj) {
+  ensureRealDir(path.dirname(file));
+  try {
+    fs.writeFileSync(file, JSON.stringify(obj) + '\n', { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+// RFC 4180: quoted fields may hold commas, doubled quotes and newlines.
+function parseCsv(text) {
+  const records = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); records.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (quoted) throw new Error('unterminated quoted field');
+  if (cell !== '' || row.length) { row.push(cell); records.push(row); }
+  const nonBlank = records.filter((r) => !(r.length === 1 && r[0].trim() === ''));
+  if (!nonBlank.length) throw new Error('empty manifest');
+  const header = nonBlank[0].map((h) => h.trim());
+  if (!header.includes('filename')) throw new Error('manifest has no filename column');
+  const rows = nonBlank.slice(1).map((cells) => {
+    const o = {};
+    header.forEach((h, idx) => { o[h] = cells[idx] === undefined ? '' : cells[idx]; });
+    return o;
+  });
+  return { header, rows };
+}
+
+// The sidecar's caption cleaning, as reelsmith's Pick Due Clip: "usable" means something is
+// left after dropping URLs, non-BMP characters, invisibles, @ and #.
+const BLANK_RE = /^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/u;
+const BLANK_EDGES_RE = /^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu;
+const trimBlank = (text) => String(text == null ? '' : text).replace(BLANK_EDGES_RE, '');
+const URL_RE = /(?:https?:\/\/|www\.)[^\s\x1c-\x1f\x85]*/giu;
+function captionUsable(text) {
+  const body = String(text == null ? '' : text)
+    .replace(URL_RE, ' ')
+    .replace(/[\u{10000}-\u{10FFFF}]/gu, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f\u200d\ufe0e\ufe0f]/g, '')
+    .replace(/[@#]/g, '');
+  return !BLANK_RE.test(body);
+}
+
+// -> {title, caption} when the row can be posted to both platforms, else null.
+// YouTube needs a title; TikTok a caption (the description, or the title when that is unusable).
+function clipText(row) {
+  const title = trimBlank(row.title);
+  if (!title) return null;
+  const caption = captionUsable(row.description) ? trimBlank(row.description) : title;
+  return captionUsable(caption) ? { title, caption } : null;
+}
+
+// -> {kind: 'junk'|'missing'|'ready', ...}. Names are NFC; the on-disk name may be NFD (copied
+// from macOS), so NFC is tried first, then NFD. junk.notice: a real clip that can never be
+// posted as it is; it pins its manifest until a human acts.
+function inspectClip(jobDir, rawName) {
+  const name = String(rawName == null ? '' : rawName);
+  if (!name.trim()) return { kind: 'junk', reason: 'empty filename' };
+  const nfc = name.normalize('NFC');
+  if (!nfc.endsWith('.mp4')) return { kind: 'junk', reason: 'not .mp4' };
+  if (nfc !== path.basename(nfc) || nfc.startsWith('.') || /[\\/\0]/.test(nfc)) {
+    return { kind: 'junk', reason: 'unsafe filename', notice: true };
+  }
+  if (Buffer.byteLength(nfc, 'utf8') > MAX_NAME_BYTES) return { kind: 'junk', reason: 'name over 200 bytes', notice: true };
+  if (!NAME_RE.test(nfc)) return { kind: 'junk', reason: 'name the sidecar refuses', notice: true };
+  let diskName = null;
+  let st = null;
+  for (const candidate of [...new Set([nfc, name.normalize('NFD'), name])]) {
+    if (Buffer.byteLength(candidate, 'utf8') > NAME_MAX) continue;
+    st = lstatOrNull(path.join(jobDir, candidate));
+    if (st) { diskName = candidate; break; }
+  }
+  if (!st) return { kind: 'missing', nfc };
+  if (!st.isFile()) return { kind: 'junk', reason: 'not a regular file', notice: true };
+  if (st.size <= MIN_BYTES) return { kind: 'junk', reason: '1 KB or less' };
+  if (st.size > MAX_CLIP_MB * 1048576) return { kind: 'junk', reason: `over ${MAX_CLIP_MB} MiB`, notice: true };
+  return { kind: 'ready', nfc, diskName, size: st.size };
+}
+
+// ---- per-clip, per-platform state ------------------------------------------------------
+
+const claimsDirOf = (jobDir) => path.join(jobDir, '.claims');
+function claimNames(jobDir) {
+  const st = lstatOrNull(claimsDirOf(jobDir));
+  return st && st.isDirectory() ? fs.readdirSync(claimsDirOf(jobDir)) : [];
+}
+const recordFile = (jobDir, nfc, platform, kind) => path.join(claimsDirOf(jobDir), `${nfc}.${platform}.${kind}.json`);
+
+// -> {status, attempts, next, lastMs, ambiguous: {file, data, interrupted} | null}
+//   attempts: attempt files present; next: the attempt number a new attempt would take.
+function platformState(names, jobDir, nfc, platform) {
+  const prefix = `${nfc}.${platform}.`;
+  const own = names.filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length));
+  const nums = own.map((r) => /^attempt-(\d{1,4})\.json$/.exec(r)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => a - b);
+  const base = { attempts: nums.length, next: (nums.length ? nums[nums.length - 1] : 0) + 1, lastMs: 0, ambiguous: null };
+  if (own.includes('posted.json')) return { ...base, status: 'posted' };
+  if (own.includes('abandoned.json')) return { ...base, status: 'abandoned' };
+  let inflight = false;
+  let permanent = false;
+  for (const n of nums) {
+    const file = recordFile(jobDir, nfc, platform, `attempt-${n}`);
+    const { data, mtimeMs } = readJson(file);
+    const startedMs = data && Date.parse(data.startedAt) ? Date.parse(data.startedAt) : mtimeMs;
+    const decidedMs = data && Date.parse(data.decidedAt) ? Date.parse(data.decidedAt) : startedMs;
+    base.lastMs = Math.max(base.lastMs, decidedMs || 0);
+    const outcome = data ? data.outcome : undefined;
+    if (outcome === 'ambiguous') return { ...base, status: 'ambiguous', ambiguous: { file, data, interrupted: false } };
+    if (outcome === undefined || outcome === null) {
+      if (startedMs !== null && minutesBetween(nowMs, startedMs) > STALE_ATTEMPT_MIN) {
+        return { ...base, status: 'ambiguous', ambiguous: { file, data: data || {}, interrupted: true } };
+      }
+      inflight = true;
+    } else if (data && data.permanent === true) permanent = true;
+  }
+  if (inflight) return { ...base, status: 'inflight' };
+  if (permanent || nums.length >= MAX_ATTEMPTS) return { ...base, status: 'exhausted' };
+  if (nums.length && minutesBetween(nowMs, base.lastMs) < RETRY_GAP_MIN) return { ...base, status: 'wait' };
+  return { ...base, status: 'due' };
+}
+
+const statesOf = (names, jobDir, nfc) => Object.fromEntries(PLATFORMS.map((p) => [p, platformState(names, jobDir, nfc, p)]));
+const allResolved = (states) => PLATFORMS.every((p) => RESOLVED.includes(states[p].status));
+
+// Write the attempt record BEFORE the upload. false: another run holds this attempt number.
+function claimAttempt(platform, pick, attempt) {
+  return writeJsonExclusive(recordFile(pick.jobDir, pick.filename, platform, `attempt-${attempt}`), {
+    n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key,
+  });
+}
+
+// ---- archive: a manifest moves to processed/ once every row is done on both platforms -------
+
+// A row is done when it is junk that was never meant to post (empty name, not .mp4, 1 KB or
+// less), or both platforms are posted/abandoned/exhausted. Missing clips (Syncthing still
+// copying), clips reported as never postable, an ambiguous or still-open platform keep it.
+function rowResolved(jobDir, names, row) {
+  const raw = String(row.filename == null ? '' : row.filename);
+  const clip = inspectClip(jobDir, raw);
+  if (clip.kind === 'junk') return !clip.notice;
+  if (clip.kind === 'missing') return false;
+  if (!clipText(row)) return false;
+  return allResolved(statesOf(names, jobDir, clip.nfc));
+}
+
+function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null when not done
+  if (!manifestPath || path.dirname(manifestPath) !== jobDir) return null;
+  const st = lstatOrNull(manifestPath);
+  if (!st || !st.isFile()) return null;
+  const { rows } = parseCsv(fs.readFileSync(manifestPath, 'utf8'));
+  const names = claimNames(jobDir);
+  const done = rows.every((r) => {
+    try {
+      return rowResolved(jobDir, names, r);
+    } catch (e) {
+      return false; // a row that cannot be checked keeps the manifest
+    }
+  });
+  if (!done) return null;
+  const processed = path.join(jobDir, 'processed');
+  try {
+    fs.mkdirSync(processed);
+  } catch (e) {
+    if (!e || e.code !== 'EEXIST') throw e;
+  }
+  if (!fs.lstatSync(processed).isDirectory()) throw new Error('processed/ is not a real directory');
+  const dest = path.join(processed, `manifest-${nowIso.replace(/[:.]/g, '-')}.csv`);
+  fs.renameSync(manifestPath, dest);
+  return dest;
+}
+
+// ---- Telegram ---------------------------------------------------------------------------
+
+// Reuses the reelsmith Telegram secret: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID come from the
+// pod environment (helm values-live.yaml extraEnv, secret reelsmith-telegram).
+async function sendAlert(text) {
+  const token = $env.TELEGRAM_BOT_TOKEN;
+  const chatId = $env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) throw new Error('alert not sent, TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID unset');
+  try {
+    await helpers.httpRequest({
+      method: 'POST',
+      url: `https://api.telegram.org/bot${token}/sendMessage`,
+      json: true,
+      timeout: 10000,
+      body: { chat_id: chatId, text: text.slice(0, ALERT_MAX_CHARS), disable_web_page_preview: true },
+    });
+  } catch (e) {
+    // Never echo e.message: it can carry the request URL, and with it the bot token.
+    const why = safeCode(String((e && (e.code || e.httpCode)) || '').toLowerCase()) || 'send_failed';
+    throw new Error('Telegram alert failed (' + why + ')');
+  }
+}
+
+// Fixed strings + code + the validated file name only: never a caption or sidecar output.
+function ambiguousText(platform, clipKey, filename, attempt) {
+  const claims = `${INBOX}/${clipKey.split('/')[0]}/.claims`;
+  const rec = (kind) => `${claims}/${filename}.${platform}.${kind}.json`;
+  return `Ascendlore ${LABEL[platform]}: upload outcome unknown (attempt ${attempt}). It may be live, so n8n will NOT retry it.`
+    + `\nfile: ${filename}\nCheck the ${LABEL[platform]} channel by hand, then in the n8n worker pod:`
+    + `\n- it is live: create ${rec('posted')}`
+    + `\n- it is not live, retry: delete ${rec('attempt-' + attempt)}`
+    + `\n- give up: create ${rec('abandoned')}`
+    + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
+}
+
+// Alert for an ambiguous attempt, then stamp alertedAt so it is told once. Throws when the
+// send fails (alertedAt stays unset, so the next Pick Due Clip run tells it again).
+async function alertAmbiguous(platform, clipKey, filename, file, data) {
+  await sendAlert(ambiguousText(platform, clipKey, filename, data.n || ''));
+  writeJsonAtomic(file, { ...data, alertedAt: nowIso });
+}
+
+// ---- settle one attempt: the outcome, the result row, the alert -------------------------
+
+function csvEscape(v) {
+  const s = String(v == null ? '' : v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function appendResultRow(jobDir, cells) {
+  const st = lstatOrNull(jobDir);
+  if (!st || !st.isDirectory()) throw new Error('not a real directory: ' + jobDir);
+  const logPath = path.join(jobDir, 'results.log.csv');
+  try {
+    fs.writeFileSync(logPath, HEADER, { flag: 'wx' });
+  } catch (e) {
+    if (!e || e.code !== 'EEXIST') throw e;
+  }
+  if (!fs.lstatSync(logPath).isFile()) throw new Error('results.log.csv is not a regular file');
+  fs.appendFileSync(logPath, cells.map(csvEscape).join(',') + '\n');
+}
+
+// outcome: {kind: 'posted'|'failed'|'ambiguous', code, permanent?, videoId?}
+// The posted record is written first: it is what stops a re-run, so it must land even if
+// everything after it fails. A failed Telegram send is returned, never thrown: the other
+// platform still has to run (Finalize fails the execution at the very end).
+// -> {platform, kind, status, code, alerted, alertError}
+async function settle(platform, pick, attempt, outcome) {
+  const attemptFile = recordFile(pick.jobDir, pick.filename, platform, `attempt-${attempt}`);
+  const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
+  const code = outcome.code || outcome.kind;
+  if (outcome.kind === 'posted') {
+    writeJsonExclusive(recordFile(pick.jobDir, pick.filename, platform, 'posted'), {
+      postedAt: nowIso, attempt, execId, clip_key: pick.clip_key, code, ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+    });
+  }
+  const decided = {
+    ...prior, outcome: outcome.kind, code, decidedAt: nowIso, execId,
+    ...(outcome.permanent ? { permanent: true } : {}),
+    ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+  };
+  writeJsonAtomic(attemptFile, decided);
+  const state = platformState(claimNames(pick.jobDir), pick.jobDir, pick.filename, platform);
+  appendResultRow(pick.jobDir, [
+    nowIso, pick.filename, pick.title,
+    '', '',
+    platform === 'youtube' ? (outcome.videoId || '') : '',
+    platform === 'youtube' ? outcome.kind : '',
+    outcome.kind === 'posted' ? '' : code,
+    platform === 'tiktok' ? outcome.kind : '',
+  ]);
+  const summary = { platform, kind: outcome.kind, status: state.status, code, attempt, alerted: false, alertError: '' };
+  const line = `\nfile: ${pick.filename}\ncode: ${code}`;
+  try {
+    if (outcome.kind === 'ambiguous') {
+      await alertAmbiguous(platform, pick.clip_key, pick.filename, attemptFile, decided);
+      summary.alerted = true;
+    } else if (outcome.kind === 'failed') {
+      const text = state.status === 'exhausted'
+        ? `Ascendlore ${LABEL[platform]}: failed for good after ${state.attempts} attempt(s); no more retries. The other platform is unaffected.`
+        : `Ascendlore ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
+      await sendAlert(text + line);
+      summary.alerted = true;
+    }
+  } catch (e) {
+    summary.alertError = String((e && e.message) || e).slice(0, 200);
+  }
+  return summary;
+}

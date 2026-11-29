@@ -1,0 +1,356 @@
+#!/usr/bin/env node
+'use strict';
+// Falsifiable checks for the Ascendlore Social Publish workflow: slot gate, claim/record
+// logic, per-platform retries, ambiguity, independence, isolation, and the workflow contract.
+// The Code nodes run the way n8n runs them, against temp copies of the PVC layout, and the
+// built workflow's connections are walked (check-harness.js). Plain node, no dependencies.
+//   node publish-logic.check.js    -> exit 0 on pass, 1 on any failure
+//   node mutation-check.js         -> proves each check below goes red when its logic is broken
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const h = require('./check-harness');
+const { render, WORKFLOW_FILE, WORKFLOW_NAME, SIDECAR_UPLOAD_URL } = require('./build-workflow');
+
+const s = h.suite('ascendlore publish logic');
+const D1 = '2026-11-30'; // a Monday
+const D2 = '2026-12-01';
+const at = (day, hm) => `${day}T${hm}:00${h.SAST}`;
+const run = (root, now, opts) => h.runWorkflow(root, now, opts);
+
+const ytFails = () => ({ error: 'Backend Error' });
+const ytTimesOut = () => ({ error: 'timeout of 600000ms exceeded' });
+const ttFails = () => ({ statusCode: 503, body: { code: 'unavailable' } });
+const clips = (...names) => names.map((filename) => ({ filename }));
+const claimsOf = (root, job) => h.claimsOf(root, job);
+const manifestOf = (root, job) => path.join(h.inboxOf(root), job, 'manifest.csv');
+const processedOf = (root, job) => h.listDir(path.join(h.inboxOf(root), job, 'processed'));
+const attemptOf = (root, job, clip, platform, n) => h.readJson(path.join(h.inboxOf(root), job, '.claims', `${clip}.${platform}.attempt-${n}.json`));
+
+s.check('one due clip is picked per slot: nothing before the slot, one clip at 18:00, the next one tomorrow', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('01.mp4', '02.mp4', '03.mp4') });
+  const early = await run(root, at(D1, '17:45'));
+  assert.deepEqual(early.path, ['Pick Due Clip']);
+  assert.deepEqual(h.slotsOf(root), []);
+  assert.deepEqual(claimsOf(root, 'jobA'), []);
+  const first = await run(root, at(D1, '18:00'));
+  assert.equal(first.error, null);
+  assert.deepEqual(first.calls.youtube.map((c) => c.clip), ['jobA/01.mp4']);
+  assert.deepEqual(first.calls.tiktok.map((c) => c.clip_path), ['jobA/01.mp4']);
+  assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`]);
+  assert.deepEqual(claimsOf(root, 'jobA'), [
+    '01.mp4.tiktok.attempt-1.json', '01.mp4.tiktok.posted.json', '01.mp4.youtube.attempt-1.json', '01.mp4.youtube.posted.json']);
+  assert.ok(h.exists(manifestOf(root, 'jobA')), 'two clips are still open: the manifest stays');
+  const next = await run(root, at(D2, '18:00'));
+  assert.deepEqual(next.calls.youtube.map((c) => c.clip), ['jobA/02.mp4']);
+  assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`, `${D2}-0.json`]);
+});
+
+s.check('a second run in the same slot picks nothing, whether the first run posted or failed, and a lost slot race stands down', async () => {
+  const posted = h.makeRoot();
+  h.addJob(posted, 'jobA', { rows: clips('01.mp4', '02.mp4') });
+  await run(posted, at(D1, '18:00'));
+  for (const t of ['18:15', '18:30', '20:45']) {
+    const again = await run(posted, at(D1, t));
+    assert.deepEqual(again.path, ['Pick Due Clip'], t);
+    assert.equal(again.calls.youtube.length + again.calls.tiktok.length, 0, t);
+  }
+  const failed = h.makeRoot();
+  h.addJob(failed, 'jobA', { rows: clips('01.mp4', '02.mp4') });
+  await run(failed, at(D1, '18:00'), { stubs: { youtube: ytFails, tiktok: ttFails } });
+  const retryTooSoon = await run(failed, at(D1, '18:15'));
+  assert.deepEqual(retryTooSoon.path, ['Pick Due Clip'], 'retry gap not over, and the slot is used: no new clip either');
+  assert.equal(claimsOf(failed, 'jobA').some((n) => n.startsWith('02.mp4')), false);
+  // Another overlapping run creates the slot marker first: this run must stand down.
+  const raced = h.makeRoot();
+  h.addJob(raced, 'jobA', { rows: clips('01.mp4') });
+  const fsImpl = Object.create(fs);
+  fsImpl.writeFileSync = (p, data, opts) => {
+    if (String(p).includes(`${path.sep}.slots${path.sep}`) && opts && opts.flag === 'wx') fs.writeFileSync(p, 'other run');
+    return fs.writeFileSync(p, data, opts);
+  };
+  const lost = await run(raced, at(D1, '18:00'), { fsImpl });
+  assert.equal(lost.error, null, 'a clean stand-down, not a crash');
+  assert.deepEqual(lost.path, ['Pick Due Clip']);
+  assert.equal(lost.calls.youtube.length + lost.calls.tiktok.length, 0);
+  assert.deepEqual(claimsOf(raced, 'jobA'), []);
+});
+
+s.check('TikTok posted + YouTube failed: clip stays unarchived, only YouTube is retried, then it archives', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { youtube: ytFails } });
+  assert.equal(first.error, null);
+  assert.equal(first.calls.youtube.length, 1);
+  assert.equal(first.calls.tiktok.length, 1);
+  assert.ok(h.exists(manifestOf(root, 'jobA')), 'not archived');
+  assert.deepEqual(processedOf(root, 'jobA'), []);
+  assert.ok(claimsOf(root, 'jobA').includes('only.mp4.tiktok.posted.json'));
+  assert.equal(claimsOf(root, 'jobA').includes('only.mp4.youtube.posted.json'), false);
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'youtube', 1).outcome, 'failed');
+  assert.equal(first.alerts.length, 1);
+  assert.match(first.alerts[0], /YouTube: attempt 1 of 3 failed/);
+  const tooSoon = await run(root, at(D1, '18:30'));
+  assert.deepEqual(tooSoon.path, ['Pick Due Clip'], 'retry gap');
+  const retry = await run(root, at(D1, '19:00'));
+  assert.equal(retry.error, null);
+  assert.equal(retry.items[0].json.retry, true);
+  assert.equal(retry.calls.youtube.length, 1, 'YouTube retried');
+  assert.equal(retry.calls.tiktok.length, 0, 'TikTok is not touched again');
+  assert.equal(claimsOf(root, 'jobA').filter((n) => n.startsWith('only.mp4.tiktok.')).length, 2, 'TikTok has its one attempt and its posted record, nothing new');
+  assert.ok(claimsOf(root, 'jobA').includes('only.mp4.youtube.posted.json'));
+  assert.equal(h.exists(manifestOf(root, 'jobA')), false, 'both posted: archived');
+  assert.equal(processedOf(root, 'jobA').length, 1);
+});
+
+s.check('3 failed attempts stop the retries; the clip archives once the other platform is posted', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const stubs = { youtube: ytFails };
+  const seen = [];
+  for (const t of ['18:00', '19:00', '20:00']) seen.push(await run(root, at(D1, t), { stubs }));
+  assert.deepEqual(seen.map((r) => r.calls.youtube.length), [1, 1, 1]);
+  assert.match(seen[2].alerts[0], /failed for good after 3 attempt/);
+  assert.equal(claimsOf(root, 'jobA').filter((n) => n.startsWith('only.mp4.youtube.attempt-')).length, 3);
+  for (const [day, t] of [[D1, '22:00'], [D2, '12:00'], [D2, '18:00'], ['2026-12-05', '18:00']]) {
+    const later = await run(root, at(day, t), { stubs });
+    assert.equal(later.calls.youtube.length, 0, `${day} ${t}`);
+  }
+  assert.equal(h.exists(manifestOf(root, 'jobA')), false, 'TikTok posted + YouTube exhausted: archived');
+  // With another clip waiting, the exhausted platform no longer holds anything up.
+  const two = h.makeRoot();
+  h.addJob(two, 'jobA', { rows: clips('a.mp4', 'b.mp4') });
+  for (const t of ['18:00', '19:00', '20:00']) await run(two, at(D1, t), { stubs });
+  const nextDay = await run(two, at(D2, '18:00'), { stubs });
+  assert.deepEqual(nextDay.calls.youtube.map((c) => c.clip), ['jobA/b.mp4']);
+  assert.equal(claimsOf(two, 'jobA').filter((n) => n.startsWith('a.mp4.youtube.attempt-')).length, 3);
+  // A refusal that can never succeed (TikTok 400) ends the platform at once.
+  const bad = h.makeRoot();
+  h.addJob(bad, 'jobA', { rows: clips('only.mp4') });
+  await run(bad, at(D1, '18:00'), { stubs: { tiktok: () => ({ statusCode: 400, body: { code: 'bad_input' } }) } });
+  const after = await run(bad, at(D1, '19:00'));
+  assert.equal(after.calls.tiktok.length, 0, 'no retry of a permanent refusal');
+});
+
+s.check('an ambiguous attempt is alerted once and never retried (explicit outcome and interrupted upload)', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('one.mp4', 'two.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { youtube: ytTimesOut } });
+  assert.equal(attemptOf(root, 'jobA', 'one.mp4', 'youtube', 1).outcome, 'ambiguous');
+  assert.equal(first.alerts.length, 1);
+  assert.match(first.alerts[0], /outcome unknown/);
+  assert.match(first.alerts[0], /will NOT retry/);
+  assert.match(first.alerts[0], /one\.mp4\.youtube\.posted\.json/);
+  assert.ok(claimsOf(root, 'jobA').includes('one.mp4.tiktok.posted.json'), 'TikTok is unaffected');
+  for (const [day, t] of [[D1, '19:00'], [D1, '23:00'], [D2, '12:00']]) {
+    const later = await run(root, at(day, t));
+    assert.equal(later.calls.youtube.length, 0, `${day} ${t}: not retried`);
+    assert.equal(later.alerts.length, 0, 'told once');
+  }
+  assert.ok(h.exists(manifestOf(root, 'jobA')), 'an ambiguous platform is not resolved: the manifest stays');
+  const nextClip = await run(root, at(D2, '18:00'));
+  assert.deepEqual(nextClip.calls.youtube.map((c) => c.clip), ['jobA/two.mp4'], 'the next clip still posts');
+  assert.equal(claimsOf(root, 'jobA').filter((n) => n.startsWith('one.mp4.youtube.attempt-')).length, 1);
+
+  // Interrupted: the execution dies inside the YouTube upload, leaving an attempt with no outcome.
+  const cut = h.makeRoot();
+  h.addJob(cut, 'jobA', { rows: clips('one.mp4') });
+  const died = await run(cut, at(D1, '18:00'), { stubs: { youtube: () => { throw new Error('worker killed'); } } });
+  assert.match(died.error.message, /worker killed/);
+  assert.equal(attemptOf(cut, 'jobA', 'one.mp4', 'youtube', 1).outcome, undefined);
+  const soon = await run(cut, at(D1, '18:30'));
+  assert.equal(soon.calls.youtube.length, 0, 'still in flight: not retried');
+  assert.equal(soon.calls.tiktok.length, 1, 'TikTok, which never ran, goes on its own');
+  assert.equal(soon.alerts.length, 0, 'an attempt in flight is not ambiguous yet');
+  const stale = await run(cut, at(D1, '19:30'));
+  assert.equal(stale.calls.youtube.length, 0);
+  assert.equal(attemptOf(cut, 'jobA', 'one.mp4', 'youtube', 1).outcome, 'ambiguous');
+  assert.equal(attemptOf(cut, 'jobA', 'one.mp4', 'youtube', 1).code, 'interrupted');
+  assert.equal(stale.alerts.length, 1);
+  assert.match(stale.alerts[0], /will NOT retry/);
+  for (const [day, t] of [[D1, '20:00'], [D2, '18:00'], ['2026-12-04', '18:00']]) {
+    const later = await run(cut, at(day, t));
+    assert.equal(later.calls.youtube.length, 0, `${day} ${t}`);
+    assert.equal(later.alerts.length, 0, 'told once');
+  }
+  assert.ok(h.exists(manifestOf(cut, 'jobA')));
+});
+
+s.check('a posted record stops a re-run: no second upload for a platform that is posted', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  fs.mkdirSync(path.join(h.inboxOf(root), 'jobA', '.claims'));
+  fs.writeFileSync(path.join(h.inboxOf(root), 'jobA', '.claims', 'only.mp4.youtube.posted.json'), '{}\n');
+  const r = await run(root, at(D1, '18:00'));
+  assert.equal(r.calls.youtube.length, 0, 'YouTube already posted');
+  assert.equal(r.calls.tiktok.length, 1);
+  const again = await run(root, at(D2, '18:00'));
+  assert.equal(again.calls.youtube.length + again.calls.tiktok.length, 0);
+});
+
+s.check('platforms are independent: TikTok failing never blocks YouTube, and a dead Telegram never blocks either', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { tiktok: ttFails } });
+  assert.equal(first.error, null);
+  assert.ok(claimsOf(root, 'jobA').includes('only.mp4.youtube.posted.json'));
+  assert.equal(claimsOf(root, 'jobA').includes('only.mp4.tiktok.posted.json'), false);
+  const retry = await run(root, at(D1, '19:00'));
+  assert.equal(retry.calls.tiktok.length, 1);
+  assert.equal(retry.calls.youtube.length, 0, 'only TikTok retried');
+  // Telegram down while YouTube fails: TikTok still posts; the run fails loudly at the very end.
+  const down = h.makeRoot();
+  h.addJob(down, 'jobA', { rows: clips('only.mp4') });
+  const r = await run(down, at(D1, '18:00'), { stubs: { youtube: ytFails }, telegramFails: true });
+  assert.equal(r.calls.tiktok.length, 1, 'TikTok ran after the YouTube alert failed');
+  assert.ok(claimsOf(down, 'jobA').includes('only.mp4.tiktok.posted.json'));
+  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*YouTube alert/);
+  assert.doesNotMatch(String(r.error.message), /SECRET|token/);
+});
+
+s.check('overlapping runs cannot start the same attempt (O_EXCL attempt record)', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const pick = await h.runNode(h.loadNode('pick-due-clip.jsCode.js', { root, live: true }), { now: at(D1, '18:00') });
+  const prepare = (execId) => h.runNode(h.loadNode('prepare-youtube.jsCode.js', { root, live: true }), {
+    input: pick, now: at(D1, '18:00'), execId,
+    helpers: { prepareBinaryData: async () => ({}) },
+  });
+  const a = await prepare('run-a');
+  const b = await prepare('run-b');
+  assert.equal(a[0].json.ytRun, true);
+  assert.equal(b[0].json.ytRun, false, 'the second run lost the attempt');
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'youtube', 1).execId, 'run-a');
+});
+
+s.check('dry run: nothing is recorded, YouTube is skipped, the sidecar is asked for a dry run', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const r = await run(root, at(D1, '03:00'), { live: false });
+  assert.equal(r.error, null);
+  assert.equal(r.calls.youtube.length, 0);
+  assert.equal(r.calls.tiktok.length, 1);
+  assert.equal(r.calls.tiktok[0].dryRun, true);
+  assert.equal(h.exists(path.join(root, '.slots')), false);
+  assert.deepEqual(claimsOf(root, 'jobA'), []);
+  assert.equal(h.exists(path.join(h.inboxOf(root), 'jobA', 'results.log.csv')), false);
+  assert.ok(h.exists(manifestOf(root, 'jobA')));
+  const pickSrc = fs.readFileSync(path.join(__dirname, 'pick-due-clip.jsCode.js'), 'utf8');
+  assert.equal(pickSrc.split('const DRY_RUN = true;').length, 2, 'committed default is a dry run, switch appears once');
+});
+
+s.check('YouTube gets the manifest title and description plus the source_url credit; TikTok the caption and hashtags', async () => {
+  const root = h.makeRoot();
+  const long = 'T'.repeat(120);
+  h.addJob(root, 'jobA', { rows: [
+    { filename: 'a.mp4', title: `<b>${long}</b>`, description: 'About the clip', source_url: 'https://example.com/watch?v=1' },
+    { filename: 'b.mp4', title: 'Plain', description: 'No credit', source_url: '' },
+  ] });
+  const first = await run(root, at(D1, '18:00'));
+  const [yt] = first.calls.youtube;
+  assert.equal(yt.title.length, 100);
+  assert.ok(!/[<>]/.test(yt.title));
+  assert.equal(yt.description, 'About the clip\n\nSource: https://example.com/watch?v=1');
+  assert.equal(first.calls.tiktok[0].caption, 'About the clip');
+  assert.equal(first.calls.tiktok[0].hashtags, '["#a","#b"]');
+  const second = await run(root, at(D2, '18:00'));
+  assert.equal(second.calls.youtube[0].title, 'Plain');
+  assert.equal(second.calls.youtube[0].description, 'No credit');
+});
+
+s.check('manifest columns are the fixed 13 and every one parses', async () => {
+  assert.deepEqual(h.MANIFEST_HEADER, ['filename', 'title', 'duration_seconds', 'file_size_mb', 'description', 'hashtags',
+    'export_path', 'thumbnail_path', 'job_id', 'broll_credits', 'source', 'segment_origin', 'source_url']);
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: [{ filename: 'a.mp4', source: 'podcast', segment_origin: 'speaker' }] });
+  const r = await run(root, at(D1, '18:00'), { live: false });
+  assert.equal(r.calls.tiktok[0].clip_source, 'podcast');
+  assert.equal(r.calls.tiktok[0].segment_origin, 'speaker');
+});
+
+s.check('state isolation: only ascendlore paths are written; a reelsmith-shaped tree is untouched', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('a.mp4', 'b.mp4') });
+  const decoy = [['reelsmith-inbox', 'job1', 'manifest.csv'], ['.slots', '2026-11-30-0.json'], ['.state', 'retryable-failures.json']];
+  for (const parts of decoy) {
+    fs.mkdirSync(path.join(root, ...parts.slice(0, -1)), { recursive: true });
+    fs.writeFileSync(path.join(root, ...parts), 'decoy\n');
+  }
+  const before = h.snapshot(root);
+  for (const [day, t, opts] of [[D1, '18:00', { stubs: { youtube: ytFails } }], [D1, '19:00', {}], [D2, '18:00', {}], [D2, '19:00', {}]]) {
+    await run(root, at(day, t), opts);
+  }
+  const after = h.snapshot(root);
+  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`) || k.startsWith(`.slots${path.sep}ascendlore${path.sep}`) || k.startsWith(`.state${path.sep}ascendlore${path.sep}`);
+  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} changed or is new`);
+  for (const k of Object.keys(before)) if (!mine(k)) assert.ok(k in after, `${k} vanished`);
+  assert.ok(Object.keys(after).some((k) => k.startsWith(`.slots${path.sep}ascendlore${path.sep}`)));
+  assert.deepEqual(h.listDir(path.join(root, '.slots')).sort(), ['2026-11-30-0.json', 'ascendlore']);
+});
+
+s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube node, credentials, no reelsmith paths', async () => {
+  const text = fs.readFileSync(WORKFLOW_FILE, 'utf8');
+  assert.equal(text, render(), 'committed JSON differs from build-workflow.js output: run node build-workflow.js');
+  const wf = JSON.parse(text);
+  assert.equal(wf.name, 'Ascendlore Social Publish');
+  assert.equal(wf.name, WORKFLOW_NAME);
+  assert.equal(wf.active, false);
+  for (const k of ['id', 'shared', 'meta', 'pinData', 'versionId', 'activeVersion']) assert.ok(!(k in wf), k);
+  const node = (n) => { const x = wf.nodes.find((y) => y.name === n); assert.ok(x, n); return x; };
+  const up = node('TikTok Sidecar Upload');
+  assert.equal(up.parameters.url, SIDECAR_UPLOAD_URL);
+  const fields = up.parameters.bodyParameters.parameters;
+  assert.deepEqual(fields.map((f) => f.name).sort(), ['account', 'caption', 'clip_path', 'clip_source', 'dry_run', 'hashtags', 'segment_origin', 'source']);
+  const value = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+  assert.equal(value.account, 'ascendlore');
+  assert.equal(value.source, 'n8n');
+  const reelsmithFile = path.join(__dirname, '..', '..', 'reelsmith-social-publish', 'workflow', 'reelsmith-social-publish.json');
+  if (fs.existsSync(reelsmithFile)) {
+    const theirs = JSON.parse(fs.readFileSync(reelsmithFile, 'utf8')).nodes.find((n) => n.name === 'TikTok Sidecar Upload');
+    assert.deepEqual(fields.map((f) => f.name), theirs.parameters.bodyParameters.parameters.map((f) => f.name), 'same sidecar contract as reelsmith');
+  }
+  for (const n of ['TikTok Sidecar Upload', 'YouTube Upload']) {
+    assert.equal(node(n).continueOnFail, true, n);
+    assert.equal(node(n).retryOnFail, false, n);
+  }
+  const yt = node('YouTube Upload');
+  assert.equal(yt.type, 'n8n-nodes-base.youTube');
+  assert.equal(yt.parameters.resource, 'video');
+  assert.equal(yt.parameters.operation, 'upload');
+  assert.equal(yt.parameters.options.privacyStatus, 'public');
+  assert.equal(yt.parameters.title, '={{ $json.yt_title }}');
+  assert.equal(yt.parameters.options.description, '={{ $json.yt_description }}');
+  assert.equal(yt.parameters.binaryProperty, 'data');
+  assert.deepEqual(Object.keys(yt.credentials), ['youTubeOAuth2Api']);
+  assert.match(yt.credentials.youTubeOAuth2Api.id, /^REPLACE_[A-Z0-9_]+$/);
+  assert.equal(yt.credentials.youTubeOAuth2Api.name, 'Ascendlore YouTube OAuth2');
+  // Reachability: every node is wired, and Finalize is the only end.
+  const targets = new Set(Object.values(wf.connections).flatMap((c) => c.main.flat().map((x) => x.node)));
+  for (const n of wf.nodes) assert.ok(n.name === 'Schedule' || targets.has(n.name), `${n.name} unreachable`);
+  assert.deepEqual(wf.nodes.filter((n) => !wf.connections[n.name]).map((n) => n.name), ['Finalize']);
+  // Code: ascendlore paths only, one DRY_RUN switch, timeouts consistent.
+  for (const n of wf.nodes.filter((x) => x.parameters.jsCode)) {
+    const codeLines = n.parameters.jsCode.split('\n').filter((l) => !/^\s*\/\//.test(l));
+    assert.ok(!codeLines.some((l) => /reelsmith/i.test(l)), `${n.name} refers to reelsmith outside a comment`);
+  }
+  const common = fs.readFileSync(path.join(__dirname, 'common.jsCode.js'), 'utf8');
+  assert.match(common, /const INBOX = path\.join\(DATA_ROOT, 'ascendlore-inbox'\);/);
+  assert.match(common, /const SLOT_DIR = path\.join\(DATA_ROOT, '\.slots', 'ascendlore'\);/);
+  assert.match(common, /const STATE_DIR = path\.join\(DATA_ROOT, '\.state', 'ascendlore'\);/);
+  assert.equal(h.CODE_FILES['Pick Due Clip'], 'pick-due-clip.jsCode.js');
+  const stale = Number(/const STALE_ATTEMPT_MIN = (\d+);/.exec(common)[1]);
+  assert.ok(stale * 60 > wf.settings.executionTimeout, 'an attempt must outlive the execution timeout before it is called interrupted');
+  assert.ok(wf.settings.executionTimeout >= 780 + 600, 'room for a TikTok upload (780 s) and a YouTube upload');
+  assert.equal(JSON.parse(text).nodes.filter((n) => /Pick Due Clip/.test(n.name)).length, 1);
+});
+
+s.check('repo disclosure sweep passes on the workflow JSON and the shared prelude', () => {
+  const repo = path.resolve(__dirname, '..', '..', '..');
+  const sweep = path.join(repo, 'scripts', 'disclosure-sweep.sh');
+  if (!fs.existsSync(sweep)) return;
+  execFileSync('bash', [sweep, WORKFLOW_FILE, path.join(__dirname, 'common.jsCode.js')], { stdio: 'pipe' });
+});
+
+s.run();

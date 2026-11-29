@@ -1,0 +1,189 @@
+# Ascendlore Social Publish
+
+The Ascendlore channel's render step exports clips and a `manifest.csv` per job on the Mac.
+Syncthing copies the export folder to the cluster. An n8n workflow picks one clip a day and posts
+it to **YouTube Shorts** (n8n's YouTube node, public) and **TikTok** (the `tiktok-sidecar`,
+account `ascendlore`). Each platform posts, retries and records its own result; one failing never
+blocks the other. Design: `ai-market/ascendlore/docs/architecture.md` ("one publish run", "clip
+lifecycle") and `docs/decisions/001-channel-foundation.md` (decision 9). This project is the
+reelsmith workflow (`../reelsmith-social-publish`, untouched) re-shaped for two platforms; the
+scripts are copies, see "Why a copy".
+
+Status: built and checked locally. **Not imported into n8n, not deployed.** See "Not done yet".
+
+## Flow
+
+```
+Schedule (*/15 12-20 * * *, Africa/Johannesburg)
+  > Pick Due Clip
+  > Prepare YouTube > YouTube Due? -yes> YouTube Upload > Record YouTube
+  > Prepare TikTok  > TikTok Due?  -yes> TikTok Sidecar Upload > Record TikTok
+  > Finalize
+```
+
+Each "Due?" node's other output skips straight to the next step. One item flows through the
+whole chain and every step passes it on. No step before Finalize throws (Code nodes catch and
+carry errors on the item; the two upload nodes continue on fail), so a failing platform cannot
+stop the other. Finalize fails the execution at the very end if an alert could not be sent or a
+step crashed, so the watchdog's failed-execution check still sees it. YouTube runs first because
+it is the revenue platform and the sidecar upload can take minutes.
+
+- **Pick Due Clip** picks at most one clip: first a retry (below), otherwise once a day the oldest
+  clip nobody has attempted. Archives finished manifests.
+- **Slot:** `SLOTS = ['18:00']` SAST, one post a day. A run takes the slot when it is at or after
+  18:00, before 21:00, the slot has no marker today, and a clip is waiting (no clip, no marker, so
+  a late clip can still use today's slot). The marker `.slots/ascendlore/<day>-0.json` is created
+  exclusively: of two overlapping runs only one gets it. Never reorder or retime `SLOTS`; append.
+- **Dry run** (`DRY_RUN = true`, the committed default): no slot, no records, YouTube skipped (the
+  API has no dry run), the sidecar is sent `dry_run=true`.
+- **Finalize** archives `manifest.csv` into `processed/` once every row is done.
+
+## State (all under the ascendlore names; nothing shared with reelsmith)
+
+| What | Where |
+| --- | --- |
+| Inbox (Syncthing folder) | `/data/ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
+| Slot markers | `/data/.slots/ascendlore/<day>-<i>.json` |
+| Notices for a human | `/data/.state/ascendlore/notices.json` |
+| Per clip, per platform | `<job>/.claims/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json` |
+| Result rows | `<job>/results.log.csv` (same columns as reelsmith) |
+
+`<platform>` is `youtube` or `tiktok`. An **attempt** record is written (O_EXCL) before the upload
+and rewritten with the outcome after it; the **posted** record is written after the platform
+accepted it. A platform is, per clip: `posted`, `abandoned` (by hand), `exhausted` (3 attempts
+used, or a refusal that can never succeed: TikTok 400/413/422), `ambiguous`, `inflight`, `wait`
+(failed, 60 min between attempts) or `due`. A clip is archived only when both platforms are
+`posted`, `abandoned` or `exhausted`.
+
+## Retries
+
+- Every attempt that definitely did not post counts. 3 attempts per platform per clip, at least 60
+  minutes apart, Telegram alert on each failure and a final one when it is out of attempts.
+- A retry re-attempts only the platform that is due, needs no slot, and never takes a new clip's
+  slot. So a broken TikTok cannot slow YouTube's one post a day, and the reverse.
+- TikTok `409 duplicate` (the sidecar ledger already has it) counts as posted.
+
+## Ambiguous attempts (never retried by n8n)
+
+An attempt is ambiguous when its outcome is unknown: a timeout or connection reset after the
+request left, an unexpected sidecar or YouTube answer, TikTok 409 other than `duplicate`, or an
+attempt record with no outcome after 60 minutes (the execution died mid-upload; Pick Due Clip
+marks it `interrupted`). One Telegram alert says so, with the three ways to resolve it by hand.
+Check the channel first, then in the n8n worker pod (`<job>` and `<clip>` are in the alert):
+
+```bash
+C='/data/ascendlore-inbox/<job>/.claims'
+# it IS live: record it as posted
+printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.posted.json"
+# it is NOT live and may be retried: delete that attempt's record
+rm "$C/<clip>.youtube.attempt-<n>.json"
+# give this platform up for this clip
+printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.abandoned.json"
+```
+
+For TikTok resolve the sidecar ledger first (`make ledger-resolve KEY='<job>/<clip>' OUTCOME=posted`
+or `not_posted` in `tiktok-sidecar`).
+
+## Manifest columns (fixed)
+
+`filename, title, duration_seconds, file_size_mb, description, hashtags, export_path,
+thumbnail_path, job_id, broll_credits, source, segment_origin, source_url`
+
+Used: `filename`, `title` (YouTube title, max 100 characters, `<` `>` removed), `description`
+(YouTube description body; TikTok caption, falling back to the title), `hashtags` (TikTok),
+`source_url` (YouTube description ends with `Source: <url>` when it is an http(s) URL), `source`
+and `segment_origin` (passed to the sidecar's `clip_source` / `segment_origin` as written; the
+account is expected to run with `provenance_mode: off`). The rest are read and ignored.
+
+## Checks (plain node, no dependencies)
+
+```bash
+cd projects/ascendlore-social-publish/scripts
+node publish-logic.check.js   # 14 checks; exit 0 on pass
+node mutation-check.js        # breaks the logic 17 ways in memory; each must turn a check red
+node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
+```
+
+The checks run the Code nodes as n8n runs them (async body, `this.helpers`, `$input`, `$(...)`,
+`require` limited to `fs`/`path`/`crypto`) against temp copies of the PVC, walking the built
+workflow's connections with the two upload nodes stubbed. They cover: one clip per slot, a second
+run in the same slot picks nothing (and a lost slot race stands down), TikTok posted + YouTube
+failed leaves the clip unarchived with only YouTube retried, 3 failed attempts stop retries,
+ambiguous (explicit and interrupted) never retried and alerted once, a posted record stops a
+re-run, independence (dead Telegram, failing TikTok), exclusive attempt claims, dry run, YouTube
+title/description/credit, the fixed manifest columns, path isolation from a reelsmith-shaped
+tree, and the workflow contract (Contract v1 fields, account, YouTube node, credential
+placeholder, drift, repo disclosure sweep).
+
+## Why a copy
+
+The reelsmith project must stay byte-identical, and parameterising its `build-workflow.js`
+would edit it. Its Code nodes also differ in substance (YouTube-chapters provenance rule, grouped
+inbox, three slots, a single TikTok outcome, `Only me` handling), so the ascendlore nodes are new
+code that shares only small pieces (CSV reader, caption rule, name rules), kept in
+`scripts/common.jsCode.js` and inlined into each node by `build-workflow.js`.
+`scripts/deploy-workflow.sh` is a copy of reelsmith's with the workflow name and file changed, plus a
+step that keeps the YouTube credential already attached in the live workflow (a PUT of the repo
+JSON would otherwise replace it with the placeholder). Its selfcheck was not ported.
+
+## Secrets and credentials the owner must create
+
+| Name | What | Where |
+| --- | --- | --- |
+| `Ascendlore YouTube OAuth2` | n8n credential, type **YouTube OAuth2 API** (`youTubeOAuth2Api`): Google Cloud OAuth client ID + secret, signed in as the Ascendlore channel; consent screen "In production" | n8n editor, attach to the **YouTube Upload** node (the JSON carries only the placeholder id `REPLACE_ASCENDLORE_YOUTUBE_OAUTH2`) |
+| `secret/n8n/live/ascendlore-youtube` (`client_id`, `client_secret`) | optional record of the same client in Vault; n8n does not read it (reelsmith's `reelsmith-youtube` ExternalSecret is likewise unused), so no ExternalSecret is added | Vault |
+| `reelsmith-telegram` (`bot_token`, `chat_id`) | **reused, nothing to create**: already projected as `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (helm `values-live.yaml` `extraEnv`) | existing |
+| TikTok cookie for account `ascendlore` | `make refresh-cookies ACCOUNT=ascendlore` in `tiktok-sidecar`, plus its `accounts.yaml` entry (sidecar work, not here) | k8s Secret |
+| n8n API key | only for `scripts/deploy-workflow.sh`, read from stdin or a 0600 file | owner |
+
+## Not done yet (infrastructure outside this project)
+
+- n8n main and worker pods need persistent mounts at `/data/ascendlore-inbox`, `/data/.slots` and
+  `/data/.state`. The repo mounts only `/data/reelsmith-inbox` (`helm/n8n-application/values-live.yaml`,
+  `extraVolumeMounts`). Without them the state would sit on the container's own disk and a restart
+  would forget every slot and attempt. Safety Gate: config diff and owner confirmation.
+- Syncthing folder `ascendlore-inbox` with the cluster-side ignore file (`.claims`,
+  `results.log.csv`, `processed`), and the sidecar's account inbox (`accounts.yaml`).
+- Import the JSON (`scripts/import-workflows.sh`), attach the credential, then
+  `scripts/deploy-workflow.sh --workflow-id ID --dry-run`, a hand run, `--live`.
+- No CI job runs these checks yet (reelsmith's has `.github/workflows/reelsmith-selfcheck.yaml`).
+
+## UNVERIFIED
+
+Marked so on purpose; none was confirmed against the live system or the n8n 2.39.8 source.
+
+- **YouTube node parameters** were read from `n8n-nodes-base` 2.22.2 (the copy in the local npx
+  cache), not 2.39.8, the deployed tag (`values-live.yaml`). Used: type `n8n-nodes-base.youTube`,
+  typeVersion 1, credential `youTubeOAuth2Api`, `resource: video`, `operation: upload`, `title`,
+  `categoryId` (`22`, no `regionCode`), `binaryProperty`, options `description`, `privacyStatus`,
+  `embeddable`, `publicStatsViewable`, `selfDeclaredMadeForKids`, `notifySubscribers`, `license`.
+  The video id is read from the output field `uploadId`, and a failure from `{error: <message>}`
+  (continue on fail): both from the 2.22.2 source.
+- The **IF v2** condition shape (`typeVersion 2`) is from the 2.22.2 source, not 2.39.8.
+- `this.helpers.prepareBinaryData` with the whole clip as a Buffer (up to `MAX_CLIP_MB` = 200)
+  inside the task runner (it is on the runner's RPC list in 2.22.5); memory (pod limit 1Gi,
+  `--max-old-space-size=768`) and RPC size are untested. The Read/Write Files node was rejected:
+  n8n 2.x restricts it to `~/.n8n-files` unless `N8N_RESTRICT_FILE_ACCESS_TO` is set (unset here).
+- `Intl` and `Date` inside the Code-node sandbox (V8 builtins; no luxon is used).
+- Classification of a YouTube failure as definite vs ambiguous is a regex on the error message
+  (connect errors definite; timeout/reset ambiguous; anything else definite).
+- The sidecar side: `account=ascendlore` accepted, clip read at `<account inbox>/<job>/<file>`,
+  `provenance_mode: off`, answer codes the same as reelsmith's. Only the unmerged
+  `tiktok-sidecar-multiacct` worktree was read.
+- `/data` as the state root (the architecture doc names `.slots/<account>/` and `.state/<account>/`
+  without saying relative to what).
+- The refresh-token rule for an OAuth consent screen in "Testing" (carried from the ADR).
+
+## Decisions made here (not in the design docs)
+
+- Slot 18:00 SAST; cron and retry window 12:00-20:45.
+- Retries are not slot-bound and wait 60 minutes; a failure does not release the slot (the
+  architecture text says "slot released, retried at a later slot"). Releasing it would burn a new
+  clip every 15 minutes during an outage.
+- Ambiguity is never auto-retried on either platform (the architecture proposes retrying TikTok and
+  letting the ledger answer 409); this follows reelsmith, where an unknown outcome waits for the
+  owner.
+- Sequential steps with IF nodes instead of two parallel branches: deterministic in n8n and
+  Finalize runs exactly once.
+- Clips are taken oldest manifest first; reelsmith's rotation across source videos, intro rule and
+  YouTube-chapters rule are not carried over.

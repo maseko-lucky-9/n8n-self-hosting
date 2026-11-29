@@ -1,0 +1,14 @@
+{
+  "name": "ascendlore-social-publish-scripts",
+  "private": true,
+  "description": "Build script and checks for the Ascendlore Social Publish n8n workflow. No dependencies.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build-workflow.js",
+    "check": "node publish-logic.check.js",
+    "mutation-check": "node mutation-check.js"
+  }
+}
