@@ -1,0 +1,38 @@
+PROPOSED CHANGE, NOT APPLIED. Mounts the ascendlore PVC at /data/ascendlore-inbox on the n8n
+main and worker pods (helm/n8n-application/values-live.yaml; extraVolumes/extraVolumeMounts
+reach both: templates/n8n-deployment.yaml and templates/n8n-worker-deployment.yaml).
+
+Safety Gate: this is a config change. Show this diff, get the owner's confirmation, merge by
+PR, then sync the n8n-live ArgoCD app by hand (manual sync).
+
+Prerequisites that are NOT in this diff (they must exist first, or the pods will not start):
+- the PVC syncthing-ascendlore-pvc in namespace n8n-live (a copy of
+  projects/reelsmith-social-publish/manifests/pvc-reelsmith-inbox.yaml, name and label changed),
+- the Syncthing receive side for the ascendlore-inbox folder using that PVC,
+- the sidecar's account inbox (accounts.yaml) pointing at the same folder.
+values-live.yaml has CRLF line endings; the added lines carry them too.
+
+Check:  git apply --check projects/ascendlore-social-publish/manifests/PROPOSED-values-live.diff
+Apply:  git apply projects/ascendlore-social-publish/manifests/PROPOSED-values-live.diff
+
+--- a/helm/n8n-application/values-live.yaml
++++ b/helm/n8n-application/values-live.yaml
+@@ -394,10 +394,18 @@
+   - name: reelsmith-inbox
+     persistentVolumeClaim:
+       claimName: syncthing-reelsmith-pvc
++  # Ascendlore social-publish: its own PVC root (the inner folder ascendlore-inbox is the
++  # Syncthing folder; .slots and .state sit beside it, outside the synced folder).
++  - name: ascendlore-inbox
++    persistentVolumeClaim:
++      claimName: syncthing-ascendlore-pvc
+ extraVolumeMounts:
+   - name: reelsmith-inbox
+     mountPath: /data/reelsmith-inbox
+     readOnly: false
++  - name: ascendlore-inbox
++    mountPath: /data/ascendlore-inbox
++    readOnly: false
+ 
+ # LIVE: Monitoring & Alerting
+ monitoring:

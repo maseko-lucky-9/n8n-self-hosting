@@ -10,7 +10,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { code: buildCode, buildWorkflow } = require('./build-workflow');
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const ALLOWED_BUILTINS = new Set(['fs', 'path', 'crypto']); // NODE_FUNCTION_ALLOW_BUILTIN
@@ -20,6 +19,16 @@ const MUTATION = process.env.ASCENDLORE_MUTATE
   ? require('./mutations').find((m) => m.id === process.env.ASCENDLORE_MUTATE)
   : null;
 if (process.env.ASCENDLORE_MUTATE && !MUTATION) throw new Error('unknown mutation ' + process.env.ASCENDLORE_MUTATE);
+
+// build-workflow.js itself can be mutated (workflow settings, node config): load it from the
+// edited source then, from disk otherwise.
+function loadBuild() {
+  if (!MUTATION || !MUTATION.edits.some((e) => e.file === 'build-workflow.js')) return require('./build-workflow');
+  const src = readSource('build-workflow.js').replace(/^#!.*\n/, '');
+  const m = { exports: {} };
+  new Function('require', 'module', 'exports', '__dirname', src)((id) => (id.startsWith('.') ? require(path.join(__dirname, id)) : require(id)), m, m.exports, __dirname);
+  return m.exports;
+}
 
 // Source of a script with the active mutation applied (exactly one occurrence must match).
 function readSource(file) {
@@ -49,6 +58,8 @@ function loadNode(file, { root, live = false } = {}) {
   }
   return src;
 }
+
+const { code: buildCode, buildWorkflow } = loadBuild();
 
 const itemsAccessor = (items) => ({ all: () => items, first: () => items[0], last: () => items[items.length - 1] });
 
@@ -108,8 +119,10 @@ function addJob(root, job, { rows, mtime } = {}) {
   const manifestPath = path.join(jobDir, 'manifest.csv');
   fs.writeFileSync(manifestPath, toCsv(MANIFEST_HEADER, csvRows));
   for (const r of rows) {
+    if (!r.filename) continue; // a junk row with no file name
     const file = path.join(jobDir, r.filename);
-    fs.writeFileSync(file, '');
+    // Distinct bytes per clip (the YouTube ledger is keyed by sha256); r.fill makes two clips identical.
+    fs.writeFileSync(file, Buffer.alloc(Math.min(r.size === undefined ? 4096 : r.size, 8192), r.fill || `${job}/${r.filename}`));
     fs.truncateSync(file, r.size === undefined ? 4096 : r.size);
   }
   if (mtime) {
@@ -122,7 +135,8 @@ function addJob(root, job, { rows, mtime } = {}) {
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch (e) { return false; } };
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const listDir = (p) => (exists(p) ? fs.readdirSync(p).sort() : []);
-const claimsOf = (root, job) => listDir(path.join(inboxOf(root), job, '.claims')).filter((n) => !n.startsWith('.tmp-'));
+const claimsOf = (root, job) => listDir(path.join(root, '.state', 'clips', job)).filter((n) => !n.startsWith('.tmp-'));
+const stateFile = (root, job, name) => path.join(root, '.state', 'clips', job, name);
 const slotsOf = (root) => listDir(path.join(root, '.slots'));
 
 // Every file under a directory with its content, for "untouched" comparisons.
@@ -181,15 +195,25 @@ async function runWorkflow(root, now, { live = true, stubs = {}, telegramFails =
       } else if (node.type === 'n8n-nodes-base.if') {
         const flag = /\$json\.(\w+)/.exec(node.parameters.conditions.conditions[0].leftValue)[1];
         outIndex = items[0].json[flag] ? 0 : 1;
-      } else if (name === 'YouTube Upload') {
-        const it = items[0];
-        if (!it.binary || !it.binary.data) throw new Error('harness: YouTube Upload got no binary');
-        calls.youtube.push({ title: it.json.yt_title, description: it.json.yt_description, clip: it.json.clip_key });
-        items = [{ json: (stubs.youtube || (() => ({ uploadId: 'vid' + String(calls.youtube.length).padStart(8, '0') })))(it.json) }];
-      } else if (name === 'TikTok Sidecar Upload') {
-        const j = items[0].json;
-        calls.tiktok.push({ clip_path: j.clip_path, dryRun: j.dryRun, caption: j.caption, hashtags: j.hashtags, clip_source: j.clip_source, segment_origin: j.segment_origin });
-        items = [{ json: (stubs.tiktok || (() => ({ statusCode: 200, body: { status: j.dryRun === false ? 'success' : 'dry_run', code: j.dryRun === false ? 'posted' : 'posting_disabled' } })))(j) }];
+      } else if (name === 'YouTube Upload' || name === 'TikTok Sidecar Upload') {
+        // The upload nodes: a stub answers, or throws. With continueOnFail (read from the BUILT
+        // workflow) a throw becomes the node's {error: message} output, as n8n does; without it
+        // the execution stops.
+        try {
+          if (name === 'YouTube Upload') {
+            const it = items[0];
+            if (!it.binary || !it.binary.data) throw new Error('harness: YouTube Upload got no binary');
+            calls.youtube.push({ title: it.json.yt_title, description: it.json.yt_description, clip: it.json.clip_key });
+            items = [{ json: (stubs.youtube || (() => ({ uploadId: 'vid' + String(calls.youtube.length).padStart(8, '0') })))(it.json) }];
+          } else {
+            const j = items[0].json;
+            calls.tiktok.push({ clip_path: j.clip_path, dryRun: j.dryRun, caption: j.caption, hashtags: j.hashtags, clip_source: j.clip_source, segment_origin: j.segment_origin });
+            items = [{ json: (stubs.tiktok || (() => ({ statusCode: 200, body: { status: j.dryRun === false ? 'success' : 'dry_run', code: j.dryRun === false ? 'posted' : 'posting_disabled' } })))(j) }];
+          }
+        } catch (e) {
+          if (node.continueOnFail !== true || e.kill === true || /^harness:/.test(e.message)) throw e; // kill: the worker dies, nothing is caught
+          items = [{ json: { error: e.message } }];
+        }
       } else throw new Error('harness: no handler for ' + name);
     } catch (e) {
       error = e;
@@ -228,6 +252,6 @@ function suite(title) {
 }
 
 module.exports = {
-  SAST, MANIFEST_HEADER, loadNode, runNode, runWorkflow, makeRoot, inboxOf, addJob, exists, readJson, listDir, claimsOf,
-  slotsOf, snapshot, suite, wf, CODE_FILES,
+  SAST, MANIFEST_HEADER, readSource, loadNode, runNode, runWorkflow, makeRoot, inboxOf, addJob, exists, readJson, listDir, claimsOf,
+  slotsOf, snapshot, suite, wf, CODE_FILES, stateFile,
 };

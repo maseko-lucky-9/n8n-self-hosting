@@ -1,20 +1,26 @@
 // ---- shared prelude: build-workflow.js inlines this file at the top of every Code node
 // (a line `// @include common.jsCode.js`). Canonical source: scripts/common.jsCode.js.
 //
-// Per-clip, per-platform state lives in <job folder>/.claims/ as plain files, so a re-run
-// can never double-post and each platform decides on its own:
+// Per-clip, per-platform state lives in STATE_DIR/clips/<job>/ (the PVC root, OUTSIDE the
+// synced inbox: nothing in the synced folder can make a clip look started, posted, exhausted
+// or due) as plain files, so a re-run can never double-post and each platform decides on its own:
 //   <clip>.<platform>.attempt-<n>.json   written (O_EXCL) BEFORE the upload starts, rewritten
 //                                        with the outcome after it. n is the attempt number.
 //   <clip>.<platform>.posted.json        written AFTER the platform accepted the upload.
 //   <clip>.<platform>.abandoned.json     written by hand: give this platform up for this clip.
+//   <clip>.<platform>.deferred.json      the platform refused before anything reached it (sidecar
+//                                        paused/busy/401/429/posting disabled): not an attempt.
+// STATE_DIR/youtube-posted/<sha256>.json is the YouTube ledger: a clip whose bytes were already
+// posted is never uploaded again, whatever its file name or job.
 // A platform is, per clip: posted | abandoned | exhausted (3 attempts used, or a refusal that
 // can never succeed) | ambiguous (an upload may be live: never retried by n8n) | inflight |
-// wait (failed, waiting out RETRY_GAP_MIN) | due.
+// wait (failed or deferred, waiting) | due.
 //
 // n8n 2.x Code-node sandbox: only fs/path/crypto may be required. No luxon here: SAST has no
 // DST, and Intl is a V8 builtin.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const TZ = 'Africa/Johannesburg';
 // Same flat layout as reelsmith, inside this account's own PVC root: nothing here can touch
@@ -24,6 +30,9 @@ const DATA_ROOT = '/data/ascendlore-inbox';                  // PVC root, outsid
 const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');      // Syncthing folder; the sidecar's account inbox
 const SLOT_DIR = path.join(DATA_ROOT, '.slots');
 const STATE_DIR = path.join(DATA_ROOT, '.state');
+const CLIPS_DIR = path.join(STATE_DIR, 'clips');                // per-clip platform records
+const RESULTS_DIR = path.join(STATE_DIR, 'results');            // results.log.csv, one per job
+const YT_LEDGER_DIR = path.join(STATE_DIR, 'youtube-posted');   // YouTube posted ledger, by sha256
 const PLATFORMS = ['youtube', 'tiktok']; // run in this order; either one failing never stops the other
 const LABEL = { tiktok: 'TikTok', youtube: 'YouTube' };
 const MAX_ATTEMPTS = 3;         // per platform per clip (owner rule)
@@ -31,7 +40,10 @@ const RETRY_GAP_MIN = 60;       // a failed platform is retried this long after 
 const STALE_ATTEMPT_MIN = 60;   // an attempt with no outcome after this was interrupted: ambiguous.
                                 // Must stay above the workflow's executionTimeout (2400 s).
 const MIN_BYTES = 1024;         // a clip of 1 KB or less is junk
-const MAX_CLIP_MB = 200;        // the whole file is read into memory for YouTube
+const MAX_CLIP_MB = 150;        // the whole file is read into memory for YouTube (untested at 150 MiB on the 1Gi runner)
+const MAX_MANIFESTS_SCANNED = 100;   // per run, oldest first
+const MAX_ROWS_PER_MANIFEST = 500;
+const MAX_ROWS_PER_RUN = 5000;
 const MAX_NAME_BYTES = 200;
 const NAME_MAX = 255;
 // A subset of the sidecar's file name rule, as reelsmith's Pick Due Clip.
@@ -101,12 +113,23 @@ function ensureRealDir(p) {
   assertInsideRoot(p);
 }
 
+// Every level from DATA_ROOT down to `dir`, each lstat'ed and each parent resolved inside the root.
+function ensureRealDirTree(dir) {
+  const rel = path.relative(DATA_ROOT, dir);
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('outside the data root: ' + path.basename(dir));
+  let cur = DATA_ROOT;
+  for (const seg of rel.split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, seg);
+    ensureRealDir(cur);
+  }
+}
+
 // -> {buf, st} read through one O_NOFOLLOW descriptor, or null when the file is absent.
 // Throws for a symlink or anything that is not a regular file (the message names no path).
 // The size is fstat'ed BEFORE anything is allocated or read: over maxBytes (tooLarge), or not
 // equal to expectSize when given (sizeMismatch), is refused unread; then exactly that many
 // bytes are read into a buffer of that size (a file that shrank meanwhile is a sizeMismatch).
-function readFileNoFollow(file, { expectSize, maxBytes = 8 * 1048576 } = {}) {
+function readFileNoFollow(file, { expectSize, maxBytes = 8 * 1048576, mustBeUnder } = {}) {
   let fd;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -118,6 +141,17 @@ function readFileNoFollow(file, { expectSize, maxBytes = 8 * 1048576 } = {}) {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Error('not a regular file: ' + path.basename(file));
+    if (mustBeUnder) {
+      // Where the descriptor really points (Linux: /proc/self/fd/<fd>; elsewhere there is no
+      // /proc and the check is skipped, the O_NOFOLLOW open and the realpath check remain).
+      let real = null;
+      try {
+        real = fs.readlinkSync('/proc/self/fd/' + fd);
+      } catch (e) {
+        real = null;
+      }
+      if (real !== null && !real.startsWith(mustBeUnder + path.sep)) throw Object.assign(new Error('opened file is outside the inbox'), { outside: true });
+    }
     if (st.size > maxBytes) throw Object.assign(new Error('too large: ' + path.basename(file)), { tooLarge: true });
     if (expectSize !== undefined && st.size !== expectSize) throw Object.assign(new Error('size differs: ' + path.basename(file)), { sizeMismatch: true });
     const buf = Buffer.allocUnsafe(st.size);
@@ -172,7 +206,7 @@ function writeNewFile(file, text) {
 // target; it never writes through it).
 function writeJsonAtomic(file, obj) {
   const dir = path.dirname(file);
-  ensureRealDir(dir);
+  ensureRealDirTree(dir);
   const tmp = path.join(dir, `.tmp-${execId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)}-${nowMs}-${Math.random().toString(36).slice(2, 8)}`);
   if (!writeNewFile(tmp, JSON.stringify(obj, null, 2) + '\n')) throw new Error('temp file exists: ' + path.basename(tmp));
   fs.renameSync(tmp, file);
@@ -180,7 +214,7 @@ function writeJsonAtomic(file, obj) {
 
 // O_EXCL create: true when this call created the file, false when it already existed.
 function writeJsonExclusive(file, obj) {
-  ensureRealDir(path.dirname(file));
+  ensureRealDirTree(path.dirname(file));
   return writeNewFile(file, JSON.stringify(obj) + '\n');
 }
 
@@ -271,26 +305,35 @@ function inspectClip(jobDir, rawName) {
 
 // ---- per-clip, per-platform state ------------------------------------------------------
 
-const claimsDirOf = (jobDir) => path.join(jobDir, '.claims');
-function claimNames(jobDir) {
-  const st = lstatOrNull(claimsDirOf(jobDir));
-  return st && st.isDirectory() ? fs.readdirSync(claimsDirOf(jobDir)) : [];
+const jobOf = (jobDir) => path.basename(jobDir);
+const stateDirOf = (job) => {
+  if (!JOB_RE.test(String(job))) throw new Error('bad job id');
+  return path.join(CLIPS_DIR, job);
+};
+function claimNames(job) {
+  const dir = stateDirOf(job);
+  const st = lstatOrNull(dir);
+  return st && st.isDirectory() ? fs.readdirSync(dir) : [];
 }
-const recordFile = (jobDir, nfc, platform, kind) => path.join(claimsDirOf(jobDir), `${nfc}.${platform}.${kind}.json`);
+const recordFile = (job, nfc, platform, kind) => path.join(stateDirOf(job), `${nfc}.${platform}.${kind}.json`);
 
-// -> {status, attempts, next, lastMs, ambiguous: {file, data, interrupted} | null}
+const SHA_RE = /^[0-9a-f]{64}$/;
+const ytLedgerFile = (sha) => path.join(YT_LEDGER_DIR, `${sha}.json`);
+const ytLedgerHit = (sha) => (SHA_RE.test(String(sha)) ? readJson(ytLedgerFile(sha)).data : null);
+
+// -> {status, attempts, next, lastMs, ambiguous: {file, data, interrupted} | null, deferred}
 //   attempts: attempt files present; next: the attempt number a new attempt would take.
-function platformState(names, jobDir, nfc, platform) {
+function platformState(names, job, nfc, platform) {
   const prefix = `${nfc}.${platform}.`;
   const own = names.filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length));
   const nums = own.map((r) => /^attempt-(\d{1,4})\.json$/.exec(r)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => a - b);
-  const base = { attempts: nums.length, next: (nums.length ? nums[nums.length - 1] : 0) + 1, lastMs: 0, ambiguous: null };
+  const base = { attempts: nums.length, next: (nums.length ? nums[nums.length - 1] : 0) + 1, lastMs: 0, ambiguous: null, deferred: null };
   if (own.includes('posted.json')) return { ...base, status: 'posted' };
   if (own.includes('abandoned.json')) return { ...base, status: 'abandoned' };
   let inflight = false;
   let permanent = false;
   for (const n of nums) {
-    const file = recordFile(jobDir, nfc, platform, `attempt-${n}`);
+    const file = recordFile(job, nfc, platform, `attempt-${n}`);
     const { data, mtimeMs } = readJson(file);
     const startedMs = data && Date.parse(data.startedAt) ? Date.parse(data.startedAt) : mtimeMs;
     const decidedMs = data && Date.parse(data.decidedAt) ? Date.parse(data.decidedAt) : startedMs;
@@ -306,16 +349,26 @@ function platformState(names, jobDir, nfc, platform) {
   }
   if (inflight) return { ...base, status: 'inflight' };
   if (permanent || nums.length >= MAX_ATTEMPTS) return { ...base, status: 'exhausted' };
-  if (nums.length && minutesBetween(nowMs, base.lastMs) < RETRY_GAP_MIN) return { ...base, status: 'wait' };
-  return { ...base, status: 'due' };
+  // A deferral (the platform refused before anything reached it) is not an attempt: it waits
+  // RETRY_GAP_MIN, or until the platform said it would be back (paused_until), and never runs out.
+  const def = own.includes('deferred.json') ? (readJson(recordFile(job, nfc, platform, 'deferred')).data || {}) : null;
+  const gap = RETRY_GAP_MIN * 60000;
+  const deferredMs = def && Date.parse(def.at) ? Date.parse(def.at) : 0;
+  const untilMs = def && Date.parse(def.until) ? Date.parse(def.until) : 0;
+  const readyAt = Math.max(nums.length ? base.lastMs + gap : 0, deferredMs ? deferredMs + gap : 0, untilMs);
+  return {
+    ...base,
+    deferred: def ? { at: def.at, until: def.until, code: def.code, alertedAt: def.alertedAt } : null,
+    status: readyAt && nowMs < readyAt ? 'wait' : 'due',
+  };
 }
 
-const statesOf = (names, jobDir, nfc) => Object.fromEntries(PLATFORMS.map((p) => [p, platformState(names, jobDir, nfc, p)]));
+const statesOf = (names, job, nfc) => Object.fromEntries(PLATFORMS.map((p) => [p, platformState(names, job, nfc, p)]));
 const allResolved = (states) => PLATFORMS.every((p) => RESOLVED.includes(states[p].status));
 
 // Write the attempt record BEFORE the upload. false: another run holds this attempt number.
 function claimAttempt(platform, pick, attempt) {
-  return writeJsonExclusive(recordFile(pick.jobDir, pick.filename, platform, `attempt-${attempt}`), {
+  return writeJsonExclusive(recordFile(pick.job, pick.filename, platform, `attempt-${attempt}`), {
     n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key,
   });
 }
@@ -331,7 +384,7 @@ function rowResolved(jobDir, names, row) {
   if (clip.kind === 'junk') return !clip.notice;
   if (clip.kind === 'missing') return false;
   if (!clipText(row)) return false;
-  return allResolved(statesOf(names, jobDir, clip.nfc));
+  return allResolved(statesOf(names, jobOf(jobDir), clip.nfc));
 }
 
 function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null when not done
@@ -341,7 +394,7 @@ function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null w
   const manifest = readFileNoFollow(manifestPath);
   if (!manifest) return null;
   const { rows } = parseCsv(manifest.buf.toString('utf8'));
-  const names = claimNames(jobDir);
+  const names = claimNames(jobOf(jobDir));
   const done = rows.every((r) => {
     try {
       return rowResolved(jobDir, names, r);
@@ -382,14 +435,14 @@ async function sendAlert(text) {
 
 // Fixed strings + code + the validated file name only: never a caption or sidecar output.
 function ambiguousText(platform, clipKey, filename, attempt) {
-  const claims = `${INBOX}/${clipKey.split('/')[0]}/.claims`;
-  const rec = (kind) => `${claims}/${filename}.${platform}.${kind}.json`;
+  const dir = path.join(CLIPS_DIR, clipKey.split('/')[0]);
+  const rec = (kind) => `${dir}/${filename}.${platform}.${kind}.json`;
   return `Ascendlore ${LABEL[platform]}: upload outcome unknown (attempt ${attempt}). It may be live, so n8n will NOT retry it.`
     + `\nfile: ${filename}\nCheck the ${LABEL[platform]} channel by hand, then in the n8n worker pod:`
     + `\n- it is live: create ${rec('posted')}`
     + `\n- it is not live, retry: delete ${rec('attempt-' + attempt)}`
     + `\n- give up: create ${rec('abandoned')}`
-    + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
+    + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve ACCOUNT=ascendlore KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
 }
 
 // Alert for an ambiguous attempt, then stamp alertedAt so it is told once. Throws when the
@@ -406,46 +459,71 @@ function csvEscape(v) {
   return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
-function appendResultRow(jobDir, cells) {
-  assertInsideRoot(jobDir);
-  const logPath = path.join(jobDir, 'results.log.csv');
+// results.log.csv lives under the PVC root (STATE_DIR/results/<job>.log.csv), not in the
+// synced job folder.
+function appendResultRow(job, cells) {
+  if (!JOB_RE.test(String(job))) throw new Error('bad job id');
+  ensureRealDirTree(RESULTS_DIR);
+  const logPath = path.join(RESULTS_DIR, `${job}.log.csv`);
   writeNewFile(logPath, HEADER); // false when it exists: the header is written once
   // One descriptor: O_NOFOLLOW refuses a symlinked log, fstat confirms a regular file, and
   // the row goes through that same descriptor.
   const fd = fs.openSync(logPath, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o644);
   try {
-    if (!fs.fstatSync(fd).isFile()) throw new Error('results.log.csv is not a regular file');
+    if (!fs.fstatSync(fd).isFile()) throw new Error('results log is not a regular file');
     fs.writeSync(fd, cells.map(csvEscape).join(',') + '\n');
   } finally {
     fs.closeSync(fd);
   }
 }
 
-// outcome: {kind: 'posted'|'failed'|'ambiguous', code, permanent?, videoId?}
+// outcome: {kind: 'posted'|'failed'|'ambiguous'|'deferred', code, permanent?, videoId?, sha256?, until?}
+//   deferred: the platform refused before anything reached it. Not an attempt (the attempt
+//   record is removed), retried after RETRY_GAP_MIN or `until`, one alert per deferral streak.
 // The posted record is written first: it is what stops a re-run, so it must land even if
 // everything after it fails. A failed Telegram send is returned, never thrown: the other
 // platform still has to run (Finalize fails the execution at the very end).
 // A results-log problem is returned as logError, not thrown, for the same reason.
 // -> {platform, kind, status, code, alerted, alertError, logError}
 async function settle(platform, pick, attempt, outcome) {
-  const attemptFile = recordFile(pick.jobDir, pick.filename, platform, `attempt-${attempt}`);
-  const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
+  const job = pick.job;
+  const attemptFile = recordFile(job, pick.filename, platform, `attempt-${attempt}`);
+  const deferredFile = recordFile(job, pick.filename, platform, 'deferred');
   const code = outcome.code || outcome.kind;
-  if (outcome.kind === 'posted') {
-    writeJsonExclusive(recordFile(pick.jobDir, pick.filename, platform, 'posted'), {
-      postedAt: nowIso, attempt, execId, clip_key: pick.clip_key, code, ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
-    });
+  const prevDeferred = readJson(deferredFile).data;
+  let decided = null;
+  let deferredRecord = null;
+  if (outcome.kind === 'deferred') {
+    fs.rmSync(attemptFile, { force: true });
+    deferredRecord = {
+      at: nowIso, code, ...(outcome.until ? { until: outcome.until } : {}),
+      ...(prevDeferred && prevDeferred.alertedAt ? { alertedAt: prevDeferred.alertedAt } : {}),
+    };
+    writeJsonAtomic(deferredFile, deferredRecord);
+  } else {
+    const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
+    if (outcome.kind === 'posted') {
+      if (platform === 'youtube' && SHA_RE.test(String(outcome.sha256))) {
+        writeJsonExclusive(ytLedgerFile(outcome.sha256), {
+          sha256: outcome.sha256, clip_key: pick.clip_key, videoId: outcome.videoId || '', postedAt: nowIso,
+        });
+      }
+      writeJsonExclusive(recordFile(job, pick.filename, platform, 'posted'), {
+        postedAt: nowIso, attempt, execId, clip_key: pick.clip_key, code, ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+      });
+    }
+    decided = {
+      ...prior, outcome: outcome.kind, code, decidedAt: nowIso, execId,
+      ...(outcome.permanent ? { permanent: true } : {}),
+      ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+    };
+    writeJsonAtomic(attemptFile, decided);
+    fs.rmSync(deferredFile, { force: true }); // a real attempt ended the deferral streak
   }
-  const decided = {
-    ...prior, outcome: outcome.kind, code, decidedAt: nowIso, execId,
-    ...(outcome.permanent ? { permanent: true } : {}),
-    ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
-  };
-  writeJsonAtomic(attemptFile, decided);
-  const state = platformState(claimNames(pick.jobDir), pick.jobDir, pick.filename, platform);
+  const state = platformState(claimNames(job), job, pick.filename, platform);
   let logError = '';
   try {
-    appendResultRow(pick.jobDir, [
+    appendResultRow(job, [
       nowIso, pick.filename, pick.title,
       '', '',
       platform === 'youtube' ? (outcome.videoId || '') : '',
@@ -463,10 +541,19 @@ async function settle(platform, pick, attempt, outcome) {
       await alertAmbiguous(platform, pick.clip_key, pick.filename, attemptFile, decided);
       summary.alerted = true;
     } else if (outcome.kind === 'failed') {
-      const text = state.status === 'exhausted'
-        ? `Ascendlore ${LABEL[platform]}: failed for good after ${state.attempts} attempt(s); no more retries. The other platform is unaffected.`
-        : `Ascendlore ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
+      let text;
+      if (code === 'unknown_account') {
+        text = `Ascendlore ${LABEL[platform]}: the sidecar does not know the account "ascendlore" (422 unknown_account). Add it to accounts.yaml in tiktok-sidecar. Nothing was uploaded and this clip will not be retried.`;
+      } else if (state.status === 'exhausted') {
+        text = `Ascendlore ${LABEL[platform]}: failed for good after ${state.attempts} attempt(s); no more retries. The other platform is unaffected.`;
+      } else {
+        text = `Ascendlore ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
+      }
       await sendAlert(text + line);
+      summary.alerted = true;
+    } else if (outcome.kind === 'deferred' && !(prevDeferred && prevDeferred.alertedAt)) {
+      await sendAlert(`Ascendlore ${LABEL[platform]}: not taken (nothing reached ${LABEL[platform]}). That is not counted as an attempt; it is retried hourly${outcome.until ? ', not before ' + outcome.until : ''}. No more messages about this clip until it posts or fails.${line}`);
+      writeJsonAtomic(deferredFile, { ...deferredRecord, alertedAt: nowIso });
       summary.alerted = true;
     }
   } catch (e) {

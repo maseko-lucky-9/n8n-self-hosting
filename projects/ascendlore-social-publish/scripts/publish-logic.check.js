@@ -19,14 +19,15 @@ const D2 = '2026-12-01';
 const at = (day, hm) => `${day}T${hm}:00${h.SAST}`;
 const run = (root, now, opts) => h.runWorkflow(root, now, opts);
 
-const ytFails = () => ({ error: 'Backend Error' });
+// A failure that provably happened before anything was sent (Google answered 403 quota): retried.
+const ytFails = () => ({ error: 'The request cannot be completed because you have exceeded your quota. (403)' });
 const ytTimesOut = () => ({ error: 'timeout of 600000ms exceeded' });
 const ttFails = () => ({ statusCode: 503, body: { code: 'unavailable' } });
 const clips = (...names) => names.map((filename) => ({ filename }));
 const claimsOf = (root, job) => h.claimsOf(root, job);
 const manifestOf = (root, job) => path.join(h.inboxOf(root), job, 'manifest.csv');
 const processedOf = (root, job) => h.listDir(path.join(h.inboxOf(root), job, 'processed'));
-const attemptOf = (root, job, clip, platform, n) => h.readJson(path.join(h.inboxOf(root), job, '.claims', `${clip}.${platform}.attempt-${n}.json`));
+const attemptOf = (root, job, clip, platform, n) => h.readJson(h.stateFile(root, job, `${clip}.${platform}.attempt-${n}.json`));
 
 // Counts the bytes-reading calls made on any descriptor opened for a file with this name.
 function readSpy(name) {
@@ -169,7 +170,7 @@ s.check('an ambiguous attempt is alerted once and never retried (explicit outcom
   // Interrupted: the execution dies inside the YouTube upload, leaving an attempt with no outcome.
   const cut = h.makeRoot();
   h.addJob(cut, 'jobA', { rows: clips('one.mp4') });
-  const died = await run(cut, at(D1, '18:00'), { stubs: { youtube: () => { throw new Error('worker killed'); } } });
+  const died = await run(cut, at(D1, '18:00'), { stubs: { youtube: () => { throw Object.assign(new Error('worker killed'), { kill: true }); } } });
   assert.match(died.error.message, /worker killed/);
   assert.equal(attemptOf(cut, 'jobA', 'one.mp4', 'youtube', 1).outcome, undefined);
   const soon = await run(cut, at(D1, '18:30'));
@@ -193,8 +194,8 @@ s.check('an ambiguous attempt is alerted once and never retried (explicit outcom
 s.check('a posted record stops a re-run: no second upload for a platform that is posted', async () => {
   const root = h.makeRoot();
   h.addJob(root, 'jobA', { rows: clips('only.mp4') });
-  fs.mkdirSync(path.join(h.inboxOf(root), 'jobA', '.claims'));
-  fs.writeFileSync(path.join(h.inboxOf(root), 'jobA', '.claims', 'only.mp4.youtube.posted.json'), '{}\n');
+  fs.mkdirSync(path.join(root, '.state', 'clips', 'jobA'), { recursive: true });
+  fs.writeFileSync(h.stateFile(root, 'jobA', 'only.mp4.youtube.posted.json'), '{}\n');
   const r = await run(root, at(D1, '18:00'));
   assert.equal(r.calls.youtube.length, 0, 'YouTube already posted');
   assert.equal(r.calls.tiktok.length, 1);
@@ -248,6 +249,7 @@ s.check('dry run: nothing is recorded, YouTube is skipped, the sidecar is asked 
   assert.equal(h.exists(path.join(root, '.slots')), false);
   assert.deepEqual(claimsOf(root, 'jobA'), []);
   assert.equal(h.exists(path.join(h.inboxOf(root), 'jobA', 'results.log.csv')), false);
+  assert.equal(h.exists(path.join(root, '.state')), false, 'a dry run writes no state');
   assert.ok(h.exists(manifestOf(root, 'jobA')));
   const pickSrc = fs.readFileSync(path.join(__dirname, 'pick-due-clip.jsCode.js'), 'utf8');
   assert.equal(pickSrc.split('const DRY_RUN = true;').length, 2, 'committed default is a dry run, switch appears once');
@@ -336,7 +338,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
   });
   assert.deepEqual(c.seen, []);
   assert.equal(c.out.json.ytRun, false);
-  assert.ok(c.out.json.errors.length > 0);
+  assert.equal(c.out.json.results.youtube.code, 'unsafe_clip');
   assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the inbox');
   // 5. Swapped for a file far over the limit (sparse, 300 MiB): refused on its fstat size, not one byte read.
   const huge = h.makeRoot();
@@ -358,7 +360,11 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
 });
 
 s.check('a symlinked results log is refused: nothing is written through it, and both platforms still post', async () => {
-  const link = (root, target) => fs.symlinkSync(target, path.join(h.inboxOf(root), 'jobA', 'results.log.csv'));
+  // results.log.csv lives under the PVC root now (.state/results/<job>.log.csv); the link is planted there.
+  const link = (root, target) => {
+    fs.mkdirSync(path.join(root, '.state', 'results'), { recursive: true });
+    fs.symlinkSync(target, path.join(root, '.state', 'results', 'jobA.log.csv'));
+  };
   const victimRoot = h.makeRoot();
   h.addJob(victimRoot, 'jobA', { rows: clips('only.mp4') });
   const victim = path.join(path.dirname(victimRoot), 'victim.txt');
@@ -377,6 +383,338 @@ s.check('a symlinked results log is refused: nothing is written through it, and 
   link(dangling, target);
   await run(dangling, at(D1, '18:00'));
   assert.equal(h.exists(target), false, 'a file was created through the dangling symlink');
+});
+
+// ---- state outside the synced folder, the YouTube ledger -------------------------------------
+
+s.check('state lives outside the synced folder: planted records and logs change nothing, and a re-synced manifest never reposts', async () => {
+  const root = h.makeRoot();
+  const { jobDir, manifestPath } = h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const claims = path.join(jobDir, '.claims');
+  fs.mkdirSync(claims);
+  for (const p of ['youtube', 'tiktok']) {
+    fs.writeFileSync(path.join(claims, `only.mp4.${p}.posted.json`), '{}\n');
+    fs.writeFileSync(path.join(claims, `only.mp4.${p}.abandoned.json`), '{}\n');
+    for (const n of [1, 2, 3]) fs.writeFileSync(path.join(claims, `only.mp4.${p}.attempt-${n}.json`), '{"outcome":"failed","permanent":true}\n');
+  }
+  fs.writeFileSync(path.join(jobDir, 'results.log.csv'), 'planted\n');
+  const plantedClaims = h.snapshot(claims);
+  const first = await run(root, at(D1, '18:00'));
+  assert.equal(first.calls.youtube.length, 1, 'a planted record made YouTube look done');
+  assert.equal(first.calls.tiktok.length, 1, 'a planted record made TikTok look done');
+  assert.equal(fs.readFileSync(path.join(jobDir, 'results.log.csv'), 'utf8'), 'planted\n', 'the log in the synced folder was written');
+  assert.deepEqual(h.snapshot(claims), plantedClaims, 'the synced folder holds no state');
+  assert.ok(h.exists(path.join(root, '.state', 'results', 'jobA.log.csv')));
+  // Syncthing brings the archived manifest back: the state says both are posted, nothing is sent again.
+  const processed = path.join(jobDir, 'processed');
+  const [archived] = h.listDir(processed);
+  fs.copyFileSync(path.join(processed, archived), manifestPath);
+  const again = await run(root, at(D2, '18:00'));
+  assert.equal(again.calls.youtube.length + again.calls.tiktok.length, 0);
+  assert.equal(h.exists(manifestPath), false, 'archived again');
+});
+
+s.check('a clip whose bytes were already posted to YouTube is never uploaded again, under a new name or job', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('a.mp4') });
+  const first = await run(root, at(D1, '18:00'));
+  assert.equal(first.calls.youtube.length, 1);
+  const ledger = h.listDir(path.join(root, '.state', 'youtube-posted'));
+  assert.equal(ledger.length, 1);
+  const entry = h.readJson(path.join(root, '.state', 'youtube-posted', ledger[0]));
+  assert.equal(entry.clip_key, 'jobA/a.mp4');
+  assert.match(entry.videoId, /^vid/);
+  h.addJob(root, 'jobB', { rows: [{ filename: 'renamed.mp4', fill: 'jobA/a.mp4' }] }); // the same bytes
+  const second = await run(root, at(D2, '18:00'));
+  assert.equal(second.calls.youtube.length, 0, 'the same bytes were uploaded again');
+  assert.equal(second.calls.tiktok.length, 1, 'TikTok has its own ledger (the sidecar) and goes on');
+  const posted = h.readJson(h.stateFile(root, 'jobB', 'renamed.mp4.youtube.posted.json'));
+  assert.equal(posted.code, 'duplicate_sha');
+  assert.equal(posted.videoId, entry.videoId);
+});
+
+// ---- how a YouTube failure is told apart -----------------------------------------------------
+
+s.check('an unrecognised YouTube error is ambiguous (alerted, never retried); only recognised before-send failures retry', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { youtube: () => ({ error: 'Backend Error' }) } });
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'youtube', 1).outcome, 'ambiguous');
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'youtube', 1).code, 'unrecognised_error');
+  assert.match(first.alerts[0], /outcome unknown/);
+  for (const [day, t] of [[D1, '19:00'], [D2, '18:00'], ['2026-12-05', '18:00']]) assert.equal((await run(root, at(day, t))).calls.youtube.length, 0, `${day} ${t}`);
+  for (const [message, code] of [
+    ['connect ECONNREFUSED 127.0.0.1:443', 'connect_error'], ['getaddrinfo ENOTFOUND www.googleapis.com', 'connect_error'],
+    ['invalid_grant', 'auth_failed'], ['Unauthorized (401)', 'auth_failed'], ['quotaExceeded', 'quota_exceeded'], ['Forbidden (403)', 'forbidden'],
+  ]) {
+    const r2 = h.makeRoot();
+    h.addJob(r2, 'jobA', { rows: clips('only.mp4') });
+    await run(r2, at(D1, '18:00'), { stubs: { youtube: () => ({ error: message }) } });
+    const a = attemptOf(r2, 'jobA', 'only.mp4', 'youtube', 1);
+    assert.deepEqual([a.outcome, a.code], ['failed', code], message);
+    assert.equal((await run(r2, at(D1, '19:00'))).calls.youtube.length, 1, `${message}: retried`);
+  }
+});
+
+// ---- how a sidecar answer is told apart ------------------------------------------------------
+
+const answer = (status, body) => ({ stubs: { tiktok: () => ({ statusCode: status, body }) } });
+const ttState = (root, name) => claimsOf(root, 'jobA').filter((n) => n.startsWith(`only.mp4.tiktok.${name}`));
+
+s.check('sidecar answers that can never succeed end TikTok at once (400, 413, 422) and say so; unknown_account says the sidecar does not know it', async () => {
+  for (const [status, body] of [[400, { code: 'bad_input' }], [413, { code: 'too_large' }], [422, { code: 'provenance_rejected' }], [422, { code: 'unknown_account' }]]) {
+    const root = h.makeRoot();
+    h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+    const first = await run(root, at(D1, '18:00'), answer(status, body));
+    const a = attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1);
+    assert.deepEqual([a.outcome, a.permanent], ['failed', true], `${status} ${body.code}`);
+    assert.equal(first.alerts.filter((t) => /TikTok/.test(t)).length, 1, `${status}: one alert`);
+    if (body.code === 'unknown_account') assert.match(first.alerts.find((t) => /TikTok/.test(t)), /sidecar does not know the account "ascendlore"/);
+    else assert.match(first.alerts.find((t) => /TikTok/.test(t)), /failed for good/);
+    for (const [day, t] of [[D1, '19:00'], [D1, '23:00'], [D2, '18:00']]) assert.equal((await run(root, at(day, t))).calls.tiktok.length, 0, `${status} ${day} ${t}`);
+    assert.equal(h.exists(manifestOf(root, 'jobA')), false, `${status}: YouTube posted and TikTok is out: archived`);
+  }
+});
+
+s.check('refusals that never reached TikTok do not count as attempts: hourly retries, paused_until honoured, one Telegram message', async () => {
+  const pausedUntil = new Date(Date.parse(at(D1, '23:00'))).toISOString();
+  const cases = [
+    ['401 auth_invalid', answer(401, { code: 'auth_invalid' }), 5],
+    ['429 daily_cap', answer(429, { code: 'daily_cap' }), 5],
+    ['503 busy', answer(503, { code: 'busy' }), 5],
+    ['503 clock_unsynced', answer(503, { code: 'clock_unsynced' }), 5],
+    ['502 signature_failed', answer(502, { code: 'signature_failed' }), 5],
+    ['200 posting_disabled on a live attempt', answer(200, { status: 'dry_run', code: 'posting_disabled' }), 5],
+    ['connection refused', { stubs: { tiktok: () => ({ error: { message: 'connect ECONNREFUSED 127.0.0.1:8000', code: 'ECONNREFUSED' } }) } }, 5],
+    ['503 paused until 23:00', answer(503, { code: 'paused', paused_until: pausedUntil }), 1],
+  ];
+  for (const [label, opts, callsBefore23] of cases) {
+    const root = h.makeRoot();
+    h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+    let calls = 0;
+    let tiktokAlerts = 0;
+    for (const t of ['18:00', '19:00', '20:00', '21:00', '22:00']) {
+      const r = await run(root, at(D1, t), opts);
+      calls += r.calls.tiktok.length;
+      tiktokAlerts += r.alerts.filter((x) => /TikTok/.test(x)).length;
+      assert.deepEqual(ttState(root, 'attempt'), [], `${label} ${t}: a refusal was recorded as an attempt`);
+      assert.deepEqual(ttState(root, 'deferred'), ['only.mp4.tiktok.deferred.json'], `${label} ${t}`);
+    }
+    assert.equal(calls, callsBefore23, `${label}: hourly retries`);
+    assert.equal(tiktokAlerts, 1, `${label}: one Telegram message, not one an hour`);
+    const done = await run(root, at(D1, '23:00')); // the sidecar takes it
+    assert.equal(done.calls.tiktok.length, 1, `${label}: retried at 23:00`);
+    assert.deepEqual(ttState(root, 'posted'), ['only.mp4.tiktok.posted.json'], label);
+    assert.deepEqual(ttState(root, 'deferred'), [], `${label}: the deferral ended`);
+    assert.equal(done.alerts.filter((x) => /TikTok/.test(x)).length, 0, `${label}: success is silent`);
+  }
+});
+
+s.check('an answer that may have posted is ambiguous and never retried: 409 other, 500, 504, unknown status, timeout, reset; the alert gives the ledger-resolve line', async () => {
+  const transport = (message, code) => ({ stubs: { tiktok: () => ({ error: { message, code } }) } });
+  for (const [label, opts, code] of [
+    ['409 ambiguous', answer(409, { code: 'ambiguous' }), 'blocked_by_ledger'],
+    ['500 internal', answer(500, { code: 'internal' }), 'http_500'],
+    ['504 timeout', answer(504, { code: 'timeout' }), 'http_504'],
+    ['418', answer(418, {}), 'http_418'],
+    ['200 unexpected body', answer(200, { status: 'weird' }), 'unexpected_200'],
+    ['client timeout', transport('timeout of 780000ms exceeded', 'ECONNABORTED'), 'timeout'],
+    ['connection reset', transport('socket hang up', 'ECONNRESET'), 'econnreset'],
+  ]) {
+    const root = h.makeRoot();
+    h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+    const first = await run(root, at(D1, '18:00'), opts);
+    const a = attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1);
+    assert.deepEqual([a.outcome, a.code], ['ambiguous', code], label);
+    const alert = first.alerts.find((t) => /TikTok/.test(t));
+    assert.match(alert, /outcome unknown/, label);
+    assert.ok(alert.includes("make ledger-resolve ACCOUNT=ascendlore KEY='jobA/only.mp4' OUTCOME=posted|not_posted"), label);
+    for (const [day, t] of [[D1, '19:00'], [D1, '23:00'], [D2, '18:00']]) assert.equal((await run(root, at(day, t))).calls.tiktok.length, 0, `${label} ${day} ${t}`);
+  }
+});
+
+s.check('409 duplicate means the sidecar ledger already has it: TikTok is posted', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  await run(root, at(D1, '18:00'), answer(409, { code: 'duplicate' }));
+  assert.equal(h.readJson(h.stateFile(root, 'jobA', 'only.mp4.tiktok.posted.json')).code, 'duplicate');
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1).outcome, 'posted');
+  assert.equal((await run(root, at(D1, '19:00'))).calls.tiktok.length, 0);
+  assert.equal(h.exists(manifestOf(root, 'jobA')), false, 'both posted: archived');
+});
+
+s.check('a failing refusal (publish_rejected) counts: 3 attempts, then it is out', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const opts = answer(502, { code: 'publish_rejected' });
+  const counts = [];
+  for (const t of ['18:00', '19:00', '20:00', '21:00', '22:00']) counts.push((await run(root, at(D1, t), opts)).calls.tiktok.length);
+  assert.deepEqual(counts, [1, 1, 1, 0, 0]);
+});
+
+// ---- the slot window -------------------------------------------------------------------------
+
+s.check('new clips start from 18:00 up to, not including, 21:00', async () => {
+  const before = h.makeRoot();
+  h.addJob(before, 'jobA', { rows: clips('only.mp4') });
+  assert.deepEqual((await run(before, at(D1, '17:59'))).path, ['Pick Due Clip']);
+  const late = h.makeRoot();
+  h.addJob(late, 'jobA', { rows: clips('only.mp4') });
+  assert.equal((await run(late, at(D1, '20:59'))).calls.youtube.length, 1, 'a late slot is still taken at 20:59');
+  const closed = h.makeRoot();
+  h.addJob(closed, 'jobA', { rows: clips('only.mp4') });
+  for (const t of ['21:00', '23:30']) assert.deepEqual((await run(closed, at(D1, t))).path, ['Pick Due Clip'], t);
+  assert.deepEqual(h.slotsOf(closed), []);
+});
+
+// ---- independence, driven by errors the nodes really throw ----------------------------------
+
+s.check('one platform throwing a real error never stops the other (the upload nodes continue on fail)', async () => {
+  const a = h.makeRoot();
+  h.addJob(a, 'jobA', { rows: clips('only.mp4') });
+  const yt = await run(a, at(D1, '18:00'), { stubs: { youtube: () => { throw new Error('socket hang up'); } } });
+  assert.equal(yt.error, null);
+  assert.equal(yt.calls.tiktok.length, 1, 'TikTok ran after the YouTube node threw');
+  assert.ok(claimsOf(a, 'jobA').includes('only.mp4.tiktok.posted.json'));
+  assert.equal(attemptOf(a, 'jobA', 'only.mp4', 'youtube', 1).outcome, 'ambiguous');
+  assert.equal(yt.path[yt.path.length - 1], 'Finalize');
+  const b = h.makeRoot();
+  h.addJob(b, 'jobA', { rows: clips('only.mp4') });
+  const tt = await run(b, at(D1, '18:00'), { stubs: { tiktok: () => { throw new Error('socket hang up'); } } });
+  assert.equal(tt.error, null);
+  assert.ok(claimsOf(b, 'jobA').includes('only.mp4.youtube.posted.json'), 'YouTube posted before the sidecar node threw');
+  assert.equal(attemptOf(b, 'jobA', 'only.mp4', 'tiktok', 1).outcome, 'ambiguous');
+  assert.equal(tt.path[tt.path.length - 1], 'Finalize');
+});
+
+s.check('overlapping runs cannot start the same TikTok attempt either', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const pick = await h.runNode(h.loadNode('pick-due-clip.jsCode.js', { root, live: true }), { now: at(D1, '18:00') });
+  const prepare = (execId) => h.runNode(h.loadNode('prepare-tiktok.jsCode.js', { root, live: true }), { input: pick, now: at(D1, '18:00'), execId });
+  const a = await prepare('run-a');
+  const b = await prepare('run-b');
+  assert.equal(a[0].json.ttRun, true);
+  assert.equal(b[0].json.ttRun, false, 'the second run lost the attempt');
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1).execId, 'run-a');
+});
+
+// ---- what goes into the YouTube text ---------------------------------------------------------
+
+s.check('manifest text is stripped of links and @mentions before it reaches YouTube; only an https source credit is added', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: [
+    { filename: 'a.mp4', title: 'Watch https://evil.example/x now @someone www.bad.com', description: 'Great talk http://insecure.example/a and @naval mailto:x@y.example <b>bold</b>', source_url: 'https://example.com/ep?v=1' },
+    { filename: 'b.mp4', title: 'Plain', description: 'd', source_url: 'http://example.com/ep' },
+  ] });
+  const first = (await run(root, at(D1, '18:00'))).calls.youtube[0];
+  assert.equal(first.title, 'Watch now');
+  assert.ok(!/@|http|www|evil|insecure|mailto/i.test(first.description.replace('Source: https://example.com/ep?v=1', '')), first.description);
+  assert.ok(first.description.endsWith('\n\nSource: https://example.com/ep?v=1'));
+  assert.equal(first.description.split('http').length, 2, 'the credit is the only link');
+  const second = (await run(root, at(D2, '18:00'))).calls.youtube[0];
+  assert.equal(second.description, 'd', 'an http:// source_url is not credited');
+});
+
+// ---- the descriptor's real path --------------------------------------------------------------
+
+s.check('the opened clip must really be under the inbox (/proc/self/fd), and the check is skipped where /proc is absent', async () => {
+  const run1 = async (readlink) => {
+    const root = h.makeRoot();
+    h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+    const pick = await h.runNode(h.loadNode('pick-due-clip.jsCode.js', { root, live: true }), { now: at(D1, '18:00') });
+    const opened = new Map();
+    const fsImpl = Object.create(fs);
+    fsImpl.openSync = (p, ...a) => { const fd = fs.openSync(p, ...a); opened.set(fd, fs.realpathSync(p)); return fd; };
+    fsImpl.readlinkSync = (p, ...a) => (String(p).startsWith('/proc/self/fd/') ? readlink(opened.get(Number(String(p).split('/').pop()))) : fs.readlinkSync(p, ...a));
+    const seen = [];
+    const out = await h.runNode(h.loadNode('prepare-youtube.jsCode.js', { root, live: true }), {
+      input: pick, now: at(D1, '18:00'), fsImpl, env: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' },
+      helpers: { prepareBinaryData: async (buf) => { seen.push(buf.length); return {}; }, httpRequest: async () => ({}) },
+    });
+    return { json: out[0].json, seen };
+  };
+  const outside = await run1(() => '/somewhere/else/clip.mp4');
+  assert.deepEqual(outside.seen, [], 'a clip that resolves outside the inbox was read');
+  assert.equal(outside.json.results.youtube.code, 'unsafe_clip');
+  const inside = await run1((real) => real); // Linux: the descriptor points where the open went
+  assert.equal(inside.seen.length, 1);
+  const noProc = await run1(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }); // macOS: no /proc
+  assert.equal(noProc.seen.length, 1);
+});
+
+// ---- bounded work, and skipped folders -------------------------------------------------------
+
+s.check('a run reads at most 100 manifests, 500 rows of one and 5000 rows in all', async () => {
+  const noticesOf = (root) => h.readJson(path.join(root, '.state', 'notices.json')).notices;
+  // 101 manifests, the oldest 100 unusable (no title): the 101st is not read this run.
+  const many = h.makeRoot();
+  for (let i = 0; i <= 100; i++) {
+    const job = `j${String(i).padStart(3, '0')}`;
+    h.addJob(many, job, { rows: [i < 100 ? { filename: 'x.mp4', title: '' } : { filename: 'good.mp4' }], mtime: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString() });
+  }
+  const m = await run(many, at(D1, '18:00'));
+  assert.equal(m.calls.youtube.length + m.calls.tiktok.length, 0, 'a manifest beyond the cap was read');
+  assert.ok(noticesOf(many).some((n) => /scan cap: 1 manifest/.test(n)));
+  // 501 rows: the 501st is not read.
+  const rows = h.makeRoot();
+  h.addJob(rows, 'jobA', { rows: [...Array.from({ length: 500 }, () => ({ filename: '' })), { filename: 'good.mp4' }] });
+  const r = await run(rows, at(D1, '18:00'));
+  assert.equal(r.calls.youtube.length, 0, 'a row beyond 500 was read');
+  assert.ok(noticesOf(rows).some((n) => /jobA: scan cap: 1 row/.test(n)));
+  // 10 manifests of 500 junk rows use the run's 5000; the 11th is not read.
+  const total = h.makeRoot();
+  for (let i = 0; i < 11; i++) {
+    const job = `k${String(i).padStart(2, '0')}`;
+    h.addJob(total, job, { rows: i < 10 ? Array.from({ length: 500 }, () => ({ filename: '' })) : clips('good.mp4'), mtime: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString() });
+  }
+  assert.equal((await run(total, at(D1, '18:00'))).calls.youtube.length, 0, 'rows beyond the run cap were read');
+});
+
+s.check('an inbox folder the picker skips is reported on Telegram once, not silently', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  fs.mkdirSync(path.join(h.inboxOf(root), 'My Job'));
+  fs.mkdirSync(path.join(h.inboxOf(root), '.stfolder'));
+  fs.symlinkSync(path.dirname(root), path.join(h.inboxOf(root), 'linkjob'));
+  const first = await run(root, at(D1, '18:00'));
+  const notes = first.alerts.filter((t) => /inbox folder/.test(t));
+  assert.equal(notes.length, 1, 'one message for the new names');
+  assert.match(notes[0], /"My Job"/);
+  assert.match(notes[0], /"linkjob"/);
+  assert.doesNotMatch(notes[0], /stfolder/);
+  assert.equal(first.calls.youtube.length, 1, 'the good job still posts');
+  const second = await run(root, at(D2, '18:00'));
+  assert.equal(second.alerts.filter((t) => /inbox folder/.test(t)).length, 0, 'told once');
+});
+
+// ---- deploy: --live refuses an unbound credential --------------------------------------------
+
+s.check('deploy-workflow.sh --live refuses while the YouTube credential is still the placeholder; --dry-run only warns', () => {
+  const { spawnSync } = require('child_process');
+  const script = h.readSource('deploy-workflow.sh');
+  const m = /<<'JS'[^\n]*\n(const fs = require\('fs'\);\nconst \[backup, payload, mode\][\s\S]*?)\nJS\n/.exec(script);
+  assert.ok(m, 'credential merge step not found in deploy-workflow.sh');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ascendlore-deploy-'));
+  const js = path.join(dir, 'merge.js');
+  fs.writeFileSync(js, m[1]);
+  const payload = path.join(dir, 'payload.json');
+  fs.writeFileSync(payload, JSON.stringify({ name: 'x', nodes: [{ name: 'YouTube Upload', credentials: { youTubeOAuth2Api: { id: 'REPLACE_ASCENDLORE_YOUTUBE_OAUTH2', name: 'Ascendlore YouTube OAuth2' } } }], connections: {}, settings: {} }));
+  const live = (credentials) => { const f = path.join(dir, `live-${Math.random().toString(36).slice(2)}.json`); fs.writeFileSync(f, JSON.stringify({ nodes: [{ name: 'YouTube Upload', ...(credentials ? { credentials } : {}) }] })); return f; };
+  const merge = (backup, mode) => spawnSync(process.execPath, [js, backup, payload, mode], { encoding: 'utf8' });
+  const unbound = live(null);
+  const refused = merge(unbound, 'live');
+  assert.equal(refused.status, 3, 'live went ahead with a placeholder credential');
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /REFUSED/);
+  const placeholderLive = merge(live({ youTubeOAuth2Api: { id: 'REPLACE_X', name: 'x' } }), 'live');
+  assert.equal(placeholderLive.status, 3, 'a placeholder in the live copy counts as unbound');
+  const warned = merge(unbound, 'dry-run');
+  assert.equal(warned.status, 0);
+  assert.match(warned.stderr, /WARNING/);
+  const bound = merge(live({ youTubeOAuth2Api: { id: 'live-credential-id', name: 'Mine' } }), 'live');
+  assert.equal(bound.status, 0);
+  assert.equal(JSON.parse(bound.stdout).nodes[0].credentials.youTubeOAuth2Api.id, 'live-credential-id');
 });
 
 s.check('state isolation: everything is written inside the ascendlore inbox root; a reelsmith-shaped sibling tree is untouched', async () => {
@@ -398,7 +736,7 @@ s.check('state isolation: everything is written inside the ascendlore inbox root
   for (const k of Object.keys(before)) if (!mine(k)) assert.ok(k in after, `${k} vanished`);
   assert.deepEqual(h.listDir(path.join(root)).sort(), ['.slots', '.state', 'ascendlore-inbox'], 'same flat layout as reelsmith');
   assert.deepEqual(h.slotsOf(root), ['2026-11-30-0.json', '2026-12-01-0.json']);
-  assert.deepEqual(h.listDir(path.join(root, '.state')), ['notices.json']);
+  assert.deepEqual(h.listDir(path.join(root, '.state')), ['clips', 'notices.json', 'results', 'youtube-posted']);
 });
 
 s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube node, credentials, no reelsmith paths', async () => {
@@ -456,6 +794,10 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   assert.ok(stale * 60 > wf.settings.executionTimeout, 'an attempt must outlive the execution timeout before it is called interrupted');
   assert.ok(wf.settings.executionTimeout >= 780 + 600, 'room for a TikTok upload (780 s) and a YouTube upload');
   assert.equal(JSON.parse(text).nodes.filter((n) => /Pick Due Clip/.test(n.name)).length, 1);
+  assert.equal(h.wf.settings.saveDataSuccessExecution, 'none', 'a successful run must not keep the clip bytes in execution data');
+  assert.equal(h.wf.settings.saveDataErrorExecution, 'all', 'failed runs stay visible to the watchdog');
+  assert.match(h.readSource('common.jsCode.js'), /const MAX_CLIP_MB = 150;/);
+  for (const n of ['YouTube Upload', 'TikTok Sidecar Upload']) assert.equal(h.wf.nodes.find((x) => x.name === n).continueOnFail, true, n);
 });
 
 s.check('repo disclosure sweep passes on the workflow JSON and the shared prelude', () => {

@@ -24,18 +24,27 @@ const TIMEOUT_PER_MIB_S = 1.5;
 const HTTP_MARGIN_S = 60;
 const MAX_TIMEOUT_MS = 780000; // the TikTok upload alone must stay far below executionTimeout (2400 s)
 const NOTICES_FILE = path.join(STATE_DIR, 'notices.json'); // details for a human
+const SKIPPED_FILE = path.join(STATE_DIR, 'skipped-folders.json'); // inbox folders already reported
+const MAX_SKIPPED_REMEMBERED = 200;
 
 const { day: today, minutes: minuteOfDay } = localParts(nowMs);
 
+// Folders (or symlinks) in the inbox that cannot be jobs: reported once each on Telegram, so a
+// misnamed export is not silently never posted. Dot names (Syncthing's own) are ignored.
+const skippedFolders = [];
 function listJobs() {
   const st = lstatOrNull(INBOX);
   if (!st || !st.isDirectory()) throw new Error('Pick Due Clip: inbox missing or not a directory: ' + INBOX);
   const jobs = [];
   for (const n of fs.readdirSync(INBOX).sort()) {
-    if (!JOB_RE.test(n)) continue;
     const dir = path.join(INBOX, n);
     const dst = lstatOrNull(dir);
+    if (!JOB_RE.test(n)) {
+      if (!n.startsWith('.') && dst && (dst.isDirectory() || dst.isSymbolicLink())) skippedFolders.push(n);
+      continue;
+    }
     if (dst && dst.isDirectory()) jobs.push({ job: n, dir });
+    else if (dst && dst.isSymbolicLink()) skippedFolders.push(n);
   }
   return jobs;
 }
@@ -60,13 +69,16 @@ for (const { job, dir } of listJobs()) {
   if (st && st.isFile()) manifests.push({ job, jobDir: dir, manifestPath, mtimeMs: st.mtimeMs });
 }
 manifests.sort((a, b) => (a.mtimeMs - b.mtimeMs) || (a.job < b.job ? -1 : a.job > b.job ? 1 : 0));
+const scanned = manifests.slice(0, MAX_MANIFESTS_SCANNED); // work per run is bounded
 
 const errors = [];   // unexpected: unreadable manifest, a row that threw
 const notices = [];  // clips that can never be posted as they are
 const pickErrors = []; // an alert that could not be sent: reported by Finalize, never blocks posting
 const candidates = [];
 const ambiguousToHandle = [];
-for (const m of manifests) {
+if (manifests.length > scanned.length) notices.push(`scan cap: ${manifests.length - scanned.length} manifest(s) not read this run (limit ${MAX_MANIFESTS_SCANNED})`);
+let rowsLeft = MAX_ROWS_PER_RUN;
+for (const m of scanned) {
   let parsed;
   try {
     const manifest = readFileNoFollow(m.manifestPath); // one O_NOFOLLOW descriptor; a symlink is refused
@@ -76,9 +88,12 @@ for (const m of manifests) {
     errors.push(m.job + ': ' + String((e && e.message) || e).slice(0, 120));
     continue;
   }
-  const names = claimNames(m.jobDir);
-  for (let rowIndex = 0; rowIndex < parsed.rows.length; rowIndex++) {
-    const row = parsed.rows[rowIndex];
+  const names = claimNames(m.job);
+  const rows = parsed.rows.slice(0, Math.min(MAX_ROWS_PER_MANIFEST, rowsLeft));
+  rowsLeft -= rows.length;
+  if (rows.length < parsed.rows.length) notices.push(`${m.job}: scan cap: ${parsed.rows.length - rows.length} row(s) not read this run`);
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
     const where = `${m.job} row ${rowIndex + 1}`;
     let clip;
     try {
@@ -94,7 +109,7 @@ for (const m of manifests) {
       notices.push(`${where}: no usable title/caption`);
       continue;
     }
-    const states = statesOf(names, m.jobDir, clip.nfc);
+    const states = statesOf(names, m.job, clip.nfc);
     for (const p of PLATFORMS) {
       const a = states[p].ambiguous;
       if (a && (a.interrupted || !a.data.alertedAt)) ambiguousToHandle.push({ platform: p, m, clip, a });
@@ -112,7 +127,7 @@ if (!DRY_RUN) {
       if (a.interrupted) {
         data = { ...data, outcome: 'ambiguous', code: 'interrupted', decidedAt: nowIso };
         writeJsonAtomic(a.file, data);
-        appendResultRow(m.jobDir, [nowIso, clip.nfc, '', '', '', '', platform === 'youtube' ? 'ambiguous' : '', 'interrupted', platform === 'tiktok' ? 'ambiguous' : '']);
+        appendResultRow(m.job, [nowIso, clip.nfc, '', '', '', '', platform === 'youtube' ? 'ambiguous' : '', 'interrupted', platform === 'tiktok' ? 'ambiguous' : '']);
       }
       await alertAmbiguous(platform, `${m.job}/${clip.nfc}`, clip.nfc, a.file, data);
     } catch (e) {
@@ -120,12 +135,28 @@ if (!DRY_RUN) {
     }
   }
   // Re-read what the marking changed, so an interrupted attempt is never picked below.
-  for (const c of candidates) c.states = statesOf(claimNames(c.m.jobDir), c.m.jobDir, c.clip.nfc);
+  for (const c of candidates) c.states = statesOf(claimNames(c.m.job), c.m.job, c.clip.nfc);
+}
+
+// Inbox folders that cannot be jobs: one Telegram notice per name, ever.
+if (!DRY_RUN && skippedFolders.length) {
+  try {
+    const known = readJson(SKIPPED_FILE).data;
+    const seen = Array.isArray(known && known.names) ? known.names.filter((x) => typeof x === 'string') : [];
+    const fresh = skippedFolders.filter((n) => !seen.includes(n));
+    if (fresh.length) {
+      const shown = fresh.slice(0, 10).map((n) => `"${n.replace(/[^\p{L}\p{N}_. -]/gu, '?').slice(0, 60)}"`);
+      await sendAlert(`Ascendlore: ${fresh.length} inbox folder(s) are skipped, so nothing in them is ever posted: ${shown.join(', ')}. A job folder name may only use letters, digits, _ and - (64 characters at most) and must not be a symlink.`);
+      writeJsonAtomic(SKIPPED_FILE, { updatedAt: nowIso, names: [...seen, ...fresh].slice(-MAX_SKIPPED_REMEMBERED) });
+    }
+  } catch (e) {
+    pickErrors.push('skipped folders: ' + String((e && e.message) || e).slice(0, 120));
+  }
 }
 
 // 2. Archive finished manifests.
 if (!DRY_RUN) {
-  for (const m of manifests) {
+  for (const m of scanned) {
     try {
       archiveIfDone(m.jobDir, m.manifestPath);
     } catch (e) {
@@ -143,7 +174,7 @@ if (notices.length || lstatOrNull(NOTICES_FILE)) {
   }
 }
 
-const started = (c) => PLATFORMS.some((p) => c.states[p].attempts > 0 || ['posted', 'abandoned'].includes(c.states[p].status));
+const started = (c) => PLATFORMS.some((p) => c.states[p].attempts > 0 || c.states[p].deferred || ['posted', 'abandoned'].includes(c.states[p].status));
 const dueOf = (c) => PLATFORMS.filter((p) => c.states[p].status === 'due');
 
 // 3. Retry, then 4. new.
@@ -188,6 +219,7 @@ const platformFlags = Object.fromEntries(PLATFORMS.map((p) => [p, { due: states[
 
 return [{
   json: {
+    job: m.job,
     clip_key: `${m.job}/${clip.nfc}`,
     filename: clip.nfc,
     diskName: clip.diskName,

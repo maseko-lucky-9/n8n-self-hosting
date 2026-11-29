@@ -187,7 +187,11 @@ function buildWorkflow() {
       // YouTube upload + TikTok upload (sidecar timeout up to 780 s) in one run. The
       // STALE_ATTEMPT_MIN in common.jsCode.js must stay above this.
       executionTimeout: 2400,
-      saveDataSuccessExecution: 'all',
+      // A successful run keeps no data: its execution data would hold the clip's bytes (binary
+      // in the default in-memory mode is stored in the database). Failed runs keep theirs for
+      // debugging, and the watchdog reads them; n8n offers only all/none here, so the binary
+      // of a failed run is kept too (README, "Execution data").
+      saveDataSuccessExecution: 'none',
       saveDataErrorExecution: 'all',
       saveManualExecutions: true,
       saveExecutionProgress: false,

@@ -9,27 +9,29 @@ const prep = $('Prepare YouTube').first().json;
 const res = $input.first().json || {};
 const errors = [...(prep.errors || [])];
 
-// The node's continueOnFail output is {error: <message>}. A failure while connecting, or an
-// answer from Google (auth, quota, bad request) means nothing was published. A timeout or reset
-// can come after the final chunk was accepted, so it is ambiguous. The upload node returns
-// the new video's id as `uploadId`; an answer with neither error nor id is ambiguous too.
+// The node's continueOnFail output is {error: <message>}. Only a failure that provably happened
+// BEFORE anything was sent is `failed` (retried, up to 3 attempts): the connection was refused
+// or DNS failed, or Google answered 401, 403 or quota. A timeout or reset can come after the final
+// chunk was accepted, and an unrecognised error says nothing about what Google did: both are
+// ambiguous (alerted, never retried). The upload node returns the new video's id as `uploadId`;
+// an answer with neither error nor id is ambiguous too.
 function classify(r) {
   const message = String((r.error && (r.error.message || r.error.description)) || r.error || '');
   if (r.error === undefined || r.error === null || r.error === '') {
     const id = typeof r.uploadId === 'string' && /^[A-Za-z0-9_-]{6,32}$/.test(r.uploadId) ? r.uploadId : '';
     return id ? { kind: 'posted', code: 'posted', videoId: id } : { kind: 'ambiguous', code: 'unexpected_response' };
   }
-  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|getaddrinfo/i.test(message)) return { kind: 'failed', code: 'connect_error' };
   if (/ETIMEDOUT|ECONNRESET|EPIPE|ECONNABORTED|socket hang up|timeout|timed out|aborted/i.test(message)) return { kind: 'ambiguous', code: 'timeout' };
-  if (/invalid_grant|unauthori[sz]ed|401|token/i.test(message)) return { kind: 'failed', code: 'auth_failed' };
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|getaddrinfo/i.test(message)) return { kind: 'failed', code: 'connect_error' };
+  if (/invalid_grant|unauthori[sz]ed|\b401\b|invalid credentials/i.test(message)) return { kind: 'failed', code: 'auth_failed' };
   if (/quota/i.test(message)) return { kind: 'failed', code: 'quota_exceeded' };
-  if (/403|forbidden/i.test(message)) return { kind: 'failed', code: 'forbidden' };
-  return { kind: 'failed', code: 'api_error' };
+  if (/\b403\b|forbidden/i.test(message)) return { kind: 'failed', code: 'forbidden' };
+  return { kind: 'ambiguous', code: 'unrecognised_error' };
 }
 
 let result = null;
 try {
-  result = await settle('youtube', prep, prep.yt_attempt, classify(res));
+  result = await settle('youtube', prep, prep.yt_attempt, { ...classify(res), sha256: prep.yt_sha256 });
   errors.push(...settleErrors(result));
 } catch (e) {
   errors.push('Record YouTube: ' + String((e && e.message) || e).slice(0, 160));

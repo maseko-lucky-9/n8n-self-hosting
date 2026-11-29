@@ -235,11 +235,12 @@ echo "backup: ${BACKUP#"$PROJECT_DIR"/} (active=$(json_field "$BACKUP" active), 
 # The repo JSON names the YouTube credential only as a REPLACE_* placeholder. A PUT of it would
 # unbind the credential the owner attached in the editor, so a credential the LIVE copy already
 # holds (a real id, same node name, same type) is carried into the payload. Nothing secret is
-# read: n8n returns credential ids and names only.
+# read: n8n returns credential ids and names only. --live refuses (before any change) when a
+# credential would still be the placeholder; --dry-run only warns.
 if [ "$MODE" != "deactivate" ]; then
-  node - "$BACKUP" "$PAYLOAD" > "$WORK/payload.merged.json" <<'JS'
+  node - "$BACKUP" "$PAYLOAD" "$MODE" > "$WORK/payload.merged.json" <<'JS' || die "--live refused: the YouTube credential is not attached in the live workflow; nothing was changed"
 const fs = require('fs');
-const [backup, payload] = process.argv.slice(2);
+const [backup, payload, mode] = process.argv.slice(2);
 const live = JSON.parse(fs.readFileSync(backup, 'utf8'));
 const out = JSON.parse(fs.readFileSync(payload, 'utf8'));
 const liveCreds = Object.fromEntries((live.nodes || []).filter((n) => n.credentials).map((n) => [n.name, n.credentials]));
@@ -252,7 +253,8 @@ for (const n of out.nodes) {
   if (real) { n.credentials = lc; kept.push(n.name); } else unbound.push(n.name);
 }
 process.stderr.write('credentials kept from the live copy: ' + (kept.join(', ') || 'none') + '\n');
-if (unbound.length) process.stderr.write('WARNING: no live credential for: ' + unbound.join(', ') + ' (attach it in the n8n editor before going live)\n');
+if (unbound.length) process.stderr.write((mode === 'live' ? 'REFUSED' : 'WARNING') + ': no live credential for: ' + unbound.join(', ') + ' (attach it in the n8n editor before going live)\n');
+if (mode === 'live' && unbound.length) process.exit(3);
 process.stdout.write(JSON.stringify(out));
 JS
   mv "$WORK/payload.merged.json" "$PAYLOAD"
