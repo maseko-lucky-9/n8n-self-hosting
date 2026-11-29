@@ -43,5 +43,6 @@ module.exports = [
   { id: 'dry-run-records-attempts', catches: [DRY], edits: [{ file: 'prepare-tiktok.jsCode.js', from: 'item.dryRun !== true && !claimAttempt(', to: '!claimAttempt(' }] },
   { id: 'youtube-title-not-from-manifest', catches: [TEXT], edits: [{ file: 'prepare-youtube.jsCode.js', from: 'yt_title: text.title', to: 'yt_title: item.filename' }] },
   { id: 'source-credit-dropped', catches: [TEXT], edits: [{ file: 'prepare-youtube.jsCode.js', from: '[body, credit].filter(Boolean)', to: '[body].filter(Boolean)' }] },
-  { id: 'slot-dir-shared-with-others', catches: [ISO], edits: [{ file: COMMON, from: "const SLOT_DIR = path.join(DATA_ROOT, '.slots', 'ascendlore');", to: "const SLOT_DIR = path.join(DATA_ROOT, '.slots');" }] },
+  { id: 'slot-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const SLOT_DIR = path.join(DATA_ROOT, '.slots');", to: "const SLOT_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.slots');" }] },
+  { id: 'state-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const STATE_DIR = path.join(DATA_ROOT, '.state');", to: "const STATE_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.state');" }] },
 ];

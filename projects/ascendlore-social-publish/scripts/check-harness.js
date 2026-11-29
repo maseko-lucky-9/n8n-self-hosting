@@ -39,7 +39,7 @@ function readSource(file) {
 function loadNode(file, { root, live = false } = {}) {
   let src = buildCode(file, readSource);
   if (root) {
-    const from = "const DATA_ROOT = '/data';";
+    const from = "const DATA_ROOT = '/data/ascendlore-inbox';";
     if (src.split(from).length !== 2) throw new Error('harness: DATA_ROOT line not found exactly once in ' + file);
     src = src.replace(from, () => `const DATA_ROOT = ${JSON.stringify(root)};`);
   }
@@ -81,9 +81,12 @@ async function runNode(src, { input = [], nodes = {}, env, now, helpers, execId 
 const MANIFEST_HEADER = ['filename', 'title', 'duration_seconds', 'file_size_mb', 'description', 'hashtags',
   'export_path', 'thumbnail_path', 'job_id', 'broll_credits', 'source', 'segment_origin', 'source_url'];
 
+// outer/ stands for the pod's /data: root is /data/ascendlore-inbox (the PVC root, holding .slots,
+// .state and the Syncthing folder ascendlore-inbox); siblings of root are other accounts' trees.
 function makeRoot() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ascendlore-check-'));
-  fs.mkdirSync(path.join(root, 'ascendlore-inbox'));
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'ascendlore-check-'));
+  const root = path.join(outer, 'ascendlore-inbox');
+  fs.mkdirSync(path.join(root, 'ascendlore-inbox'), { recursive: true });
   return root;
 }
 const inboxOf = (root) => path.join(root, 'ascendlore-inbox');
@@ -120,7 +123,7 @@ const exists = (p) => { try { fs.lstatSync(p); return true; } catch (e) { return
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const listDir = (p) => (exists(p) ? fs.readdirSync(p).sort() : []);
 const claimsOf = (root, job) => listDir(path.join(inboxOf(root), job, '.claims')).filter((n) => !n.startsWith('.tmp-'));
-const slotsOf = (root) => listDir(path.join(root, '.slots', 'ascendlore'));
+const slotsOf = (root) => listDir(path.join(root, '.slots'));
 
 // Every file under a directory with its content, for "untouched" comparisons.
 function snapshot(dir) {

@@ -16,7 +16,7 @@
 
 const DRY_RUN = true; // deploy-workflow.sh --live flips this in memory, never in git
 const SLOTS = ['18:00'];   // one post a day to start. Slot markers are named by position
-                           // (.slots/ascendlore/<day>-<i>.json): appending a slot is safe,
+                           // (.slots/<day>-<i>.json): appending a slot is safe,
                            // reordering or retiming one is not.
 const LAST_CALL = '21:00'; // no catch-up at or after this time
 const TIMEOUT_BASE_S = 240;   // sidecar: timeout_s = 240 + ceil(1.5 * size_MiB)

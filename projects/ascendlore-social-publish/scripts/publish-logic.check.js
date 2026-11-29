@@ -270,24 +270,26 @@ s.check('manifest columns are the fixed 13 and every one parses', async () => {
   assert.equal(r.calls.tiktok[0].segment_origin, 'speaker');
 });
 
-s.check('state isolation: only ascendlore paths are written; a reelsmith-shaped tree is untouched', async () => {
+s.check('state isolation: everything is written inside the ascendlore inbox root; a reelsmith-shaped sibling tree is untouched', async () => {
   const root = h.makeRoot();
-  h.addJob(root, 'jobA', { rows: clips('a.mp4', 'b.mp4') });
-  const decoy = [['reelsmith-inbox', 'job1', 'manifest.csv'], ['.slots', '2026-11-30-0.json'], ['.state', 'retryable-failures.json']];
+  const outer = path.dirname(root); // stands for the pod's /data
+  h.addJob(root, 'jobA', { rows: [...clips('a.mp4', 'b.mp4'), { filename: 'untitled.mp4', title: '' }] }); // the untitled row writes .state/notices.json
+  const decoy = [['reelsmith-inbox', 'reelsmith-inbox', 'job1', 'manifest.csv'], ['reelsmith-inbox', '.slots', '2026-11-30-0.json'], ['reelsmith-inbox', '.state', 'retryable-failures.json']];
   for (const parts of decoy) {
-    fs.mkdirSync(path.join(root, ...parts.slice(0, -1)), { recursive: true });
-    fs.writeFileSync(path.join(root, ...parts), 'decoy\n');
+    fs.mkdirSync(path.join(outer, ...parts.slice(0, -1)), { recursive: true });
+    fs.writeFileSync(path.join(outer, ...parts), 'decoy\n');
   }
-  const before = h.snapshot(root);
+  const before = h.snapshot(outer);
   for (const [day, t, opts] of [[D1, '18:00', { stubs: { youtube: ytFails } }], [D1, '19:00', {}], [D2, '18:00', {}], [D2, '19:00', {}]]) {
     await run(root, at(day, t), opts);
   }
-  const after = h.snapshot(root);
-  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`) || k.startsWith(`.slots${path.sep}ascendlore${path.sep}`) || k.startsWith(`.state${path.sep}ascendlore${path.sep}`);
-  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} changed or is new`);
+  const after = h.snapshot(outer);
+  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`);
+  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} is outside the ascendlore root and changed or is new`);
   for (const k of Object.keys(before)) if (!mine(k)) assert.ok(k in after, `${k} vanished`);
-  assert.ok(Object.keys(after).some((k) => k.startsWith(`.slots${path.sep}ascendlore${path.sep}`)));
-  assert.deepEqual(h.listDir(path.join(root, '.slots')).sort(), ['2026-11-30-0.json', 'ascendlore']);
+  assert.deepEqual(h.listDir(path.join(root)).sort(), ['.slots', '.state', 'ascendlore-inbox'], 'same flat layout as reelsmith');
+  assert.deepEqual(h.slotsOf(root), ['2026-11-30-0.json', '2026-12-01-0.json']);
+  assert.deepEqual(h.listDir(path.join(root, '.state')), ['notices.json']);
 });
 
 s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube node, credentials, no reelsmith paths', async () => {
@@ -336,9 +338,10 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
     assert.ok(!codeLines.some((l) => /reelsmith/i.test(l)), `${n.name} refers to reelsmith outside a comment`);
   }
   const common = fs.readFileSync(path.join(__dirname, 'common.jsCode.js'), 'utf8');
+  assert.match(common, /const DATA_ROOT = '\/data\/ascendlore-inbox';/);
   assert.match(common, /const INBOX = path\.join\(DATA_ROOT, 'ascendlore-inbox'\);/);
-  assert.match(common, /const SLOT_DIR = path\.join\(DATA_ROOT, '\.slots', 'ascendlore'\);/);
-  assert.match(common, /const STATE_DIR = path\.join\(DATA_ROOT, '\.state', 'ascendlore'\);/);
+  assert.match(common, /const SLOT_DIR = path\.join\(DATA_ROOT, '\.slots'\);/);
+  assert.match(common, /const STATE_DIR = path\.join\(DATA_ROOT, '\.state'\);/);
   assert.equal(h.CODE_FILES['Pick Due Clip'], 'pick-due-clip.jsCode.js');
   const stale = Number(/const STALE_ATTEMPT_MIN = (\d+);/.exec(common)[1]);
   assert.ok(stale * 60 > wf.settings.executionTimeout, 'an attempt must outlive the execution timeout before it is called interrupted');

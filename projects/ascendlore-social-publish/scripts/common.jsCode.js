@@ -17,12 +17,13 @@ const fs = require('fs');
 const path = require('path');
 
 const TZ = 'Africa/Johannesburg';
-// DATA_ROOT holds this account's inbox AND its state, so nothing here can touch reelsmith's
-// (/data/reelsmith-inbox, .slots, .state). Syncthing syncs only ascendlore-inbox.
-const DATA_ROOT = '/data';
-const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');            // Syncthing folder; the sidecar's account inbox
-const SLOT_DIR = path.join(DATA_ROOT, '.slots', 'ascendlore');     // outside the synced folder
-const STATE_DIR = path.join(DATA_ROOT, '.state', 'ascendlore');    // outside the synced folder
+// Same flat layout as reelsmith, inside this account's own PVC root: nothing here can touch
+// reelsmith's tree (/data/reelsmith-inbox). Syncthing syncs only the inner ascendlore-inbox;
+// .slots and .state sit beside it, outside the synced folder.
+const DATA_ROOT = '/data/ascendlore-inbox';                  // PVC root, outside the Syncthing folder
+const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');      // Syncthing folder; the sidecar's account inbox
+const SLOT_DIR = path.join(DATA_ROOT, '.slots');
+const STATE_DIR = path.join(DATA_ROOT, '.state');
 const PLATFORMS = ['youtube', 'tiktok']; // run in this order; either one failing never stops the other
 const LABEL = { tiktok: 'TikTok', youtube: 'YouTube' };
 const MAX_ATTEMPTS = 3;         // per platform per clip (owner rule)

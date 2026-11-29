@@ -32,19 +32,23 @@ it is the revenue platform and the sidecar upload can take minutes.
   clip nobody has attempted. Archives finished manifests.
 - **Slot:** `SLOTS = ['18:00']` SAST, one post a day. A run takes the slot when it is at or after
   18:00, before 21:00, the slot has no marker today, and a clip is waiting (no clip, no marker, so
-  a late clip can still use today's slot). The marker `.slots/ascendlore/<day>-0.json` is created
+  a late clip can still use today's slot). The marker `.slots/<day>-0.json` is created
   exclusively: of two overlapping runs only one gets it. Never reorder or retime `SLOTS`; append.
 - **Dry run** (`DRY_RUN = true`, the committed default): no slot, no records, YouTube skipped (the
   API has no dry run), the sidecar is sent `dry_run=true`.
 - **Finalize** archives `manifest.csv` into `processed/` once every row is done.
 
-## State (all under the ascendlore names; nothing shared with reelsmith)
+## State (same flat layout as reelsmith, inside the ascendlore PVC root)
+
+Isolation from reelsmith comes from the separate root: `/data/ascendlore-inbox` here,
+`/data/reelsmith-inbox` there. Syncthing syncs only the inner `ascendlore-inbox` folder.
 
 | What | Where |
 | --- | --- |
-| Inbox (Syncthing folder) | `/data/ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
-| Slot markers | `/data/.slots/ascendlore/<day>-<i>.json` |
-| Notices for a human | `/data/.state/ascendlore/notices.json` |
+| PVC root | `/data/ascendlore-inbox` |
+| Inbox (Syncthing folder; the sidecar's account inbox) | `/data/ascendlore-inbox/ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
+| Slot markers | `/data/ascendlore-inbox/.slots/<day>-<i>.json` |
+| Notices for a human | `/data/ascendlore-inbox/.state/notices.json` |
 | Per clip, per platform | `<job>/.claims/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json` |
 | Result rows | `<job>/results.log.csv` (same columns as reelsmith) |
 
@@ -72,7 +76,7 @@ marks it `interrupted`). One Telegram alert says so, with the three ways to reso
 Check the channel first, then in the n8n worker pod (`<job>` and `<clip>` are in the alert):
 
 ```bash
-C='/data/ascendlore-inbox/<job>/.claims'
+C='/data/ascendlore-inbox/ascendlore-inbox/<job>/.claims'
 # it IS live: record it as posted
 printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.posted.json"
 # it is NOT live and may be retried: delete that attempt's record
@@ -100,7 +104,7 @@ account is expected to run with `provenance_mode: off`). The rest are read and i
 ```bash
 cd projects/ascendlore-social-publish/scripts
 node publish-logic.check.js   # 14 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 17 ways in memory; each must turn a check red
+node mutation-check.js        # breaks the logic 18 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 
@@ -111,8 +115,8 @@ run in the same slot picks nothing (and a lost slot race stands down), TikTok po
 failed leaves the clip unarchived with only YouTube retried, 3 failed attempts stop retries,
 ambiguous (explicit and interrupted) never retried and alerted once, a posted record stops a
 re-run, independence (dead Telegram, failing TikTok), exclusive attempt claims, dry run, YouTube
-title/description/credit, the fixed manifest columns, path isolation from a reelsmith-shaped
-tree, and the workflow contract (Contract v1 fields, account, YouTube node, credential
+title/description/credit, the fixed manifest columns, path isolation (everything lands in
+the ascendlore root, a reelsmith-shaped sibling tree is untouched), and the workflow contract (Contract v1 fields, account, YouTube node, credential
 placeholder, drift, repo disclosure sweep).
 
 ## Why a copy
@@ -138,10 +142,11 @@ JSON would otherwise replace it with the placeholder). Its selfcheck was not por
 
 ## Not done yet (infrastructure outside this project)
 
-- n8n main and worker pods need persistent mounts at `/data/ascendlore-inbox`, `/data/.slots` and
-  `/data/.state`. The repo mounts only `/data/reelsmith-inbox` (`helm/n8n-application/values-live.yaml`,
-  `extraVolumeMounts`). Without them the state would sit on the container's own disk and a restart
-  would forget every slot and attempt. Safety Gate: config diff and owner confirmation.
+- n8n main and worker pods need the new PVC mounted at `/data/ascendlore-inbox`, as reelsmith's is
+  at `/data/reelsmith-inbox` (`helm/n8n-application/values-live.yaml`, `extraVolumeMounts`, which
+  reaches both deployments), plus the PVC itself. Without it the state would sit on the
+  container's own disk and a restart would forget every slot and attempt. Safety Gate: config diff
+  and owner confirmation.
 - Syncthing folder `ascendlore-inbox` with the cluster-side ignore file (`.claims`,
   `results.log.csv`, `processed`), and the sidecar's account inbox (`accounts.yaml`).
 - Import the JSON (`scripts/import-workflows.sh`), attach the credential, then
@@ -170,11 +175,17 @@ Marked so on purpose; none was confirmed against the live system or the n8n 2.39
 - The sidecar side: `account=ascendlore` accepted, clip read at `<account inbox>/<job>/<file>`,
   `provenance_mode: off`, answer codes the same as reelsmith's. Only the unmerged
   `tiktok-sidecar-multiacct` worktree was read.
-- `/data` as the state root (the architecture doc names `.slots/<account>/` and `.state/<account>/`
-  without saying relative to what).
+- The architecture doc and `runbooks/add-tiktok-account.md` name per-account `.slots/<account>/` and
+  `.state/<account>/`; this project uses reelsmith's flat layout inside its own root instead (lead's
+  call), so those two docs disagree with the code.
 - The refresh-token rule for an OAuth consent screen in "Testing" (carried from the ADR).
 
 ## Decisions made here (not in the design docs)
+
+- State paths mirror reelsmith's flat layout inside the ascendlore root (`DATA_ROOT` is the only
+  path line that differs from reelsmith's scripts). An earlier build used `.slots/ascendlore/` and
+  `.state/ascendlore/` under `/data`; the flat layout needs less divergence and its single mount
+  keeps state on the PVC.
 
 - Slot 18:00 SAST; cron and retry window 12:00-20:45.
 - Retries are not slot-bound and wait 60 minutes; a failure does not release the slot (the
