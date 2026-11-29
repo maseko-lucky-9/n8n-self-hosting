@@ -150,7 +150,7 @@ Schedule (*/15 12-20 * * *, Africa/Johannesburg) → Pick Due Clip → TikTok Si
 | Secret in `n8n-live` | Keys | Source | Used by |
 |---|---|---|---|
 | `reelsmith-telegram` | `bot_token`, `chat_id` | ESO from Vault `kv/secret/n8n/live/reelsmith-telegram` | n8n (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` via `values-live.yaml`), the watchdog |
-| `tiktok-sidecar-cookies` | `tiktok_session-reelsmith.cookie` | out-of-band, written by `make refresh-cookies` | the sidecar's init container copies it onto the cookies PVC |
+| `tiktok-sidecar-cookies` | `tiktok_session-reelsmith.cookie` | out-of-band, written by `make refresh-cookies ACCOUNT=reelsmith` | the sidecar's init container copies it onto the cookies PVC |
 | `reelsmith-watchdog-db` | `password` | out-of-band; recipe in the CronJob header | the watchdog (role `n8n_watchdog`, SELECT on `execution_entity` only) |
 | `reelsmith-youtube` | `client_id`, `client_secret` | ESO | nothing (removal deferred) |
 | n8n API key | none in the cluster | created in the n8n UI for one deploy, shortest expiry, typed on stdin to `deploy-workflow.sh`, deleted after go-live | deploys only |
@@ -158,10 +158,10 @@ Schedule (*/15 12-20 * * *, Africa/Johannesburg) → Pick Due Clip → TikTok Si
 ## Refresh the TikTok cookie
 
 The session cookie expires every few weeks. When n8n or the watchdog says
-"cookie expired - run make refresh-cookies", run this from the `tiktok-sidecar` repo:
+"cookie expired - run make refresh-cookies ACCOUNT=reelsmith", run this from the `tiktok-sidecar` repo:
 
 ```bash
-make refresh-cookies
+make refresh-cookies ACCOUNT=reelsmith
 ```
 
 You log in in the browser it opens. The script then:
@@ -185,7 +185,7 @@ constants in `scripts/log-results.jsCode.js`; shipped values: `NOTIFY_INFO = fal
 | a clip refused as bad input (400) or too large (413) | always, with the commands to release it: the desk cannot see these |
 | a clip the sidecar refused as not YouTube-with-chapters (422 `provenance_rejected`) | always: n8n's own filter should have skipped it, so the message says to keep it set aside and to release the claim only after fixing a wrong manifest or legacy list |
 | upload outcome unknown (a timeout or unexpected answer: it may have posted) | always, with the commands to check and release it: a clip may be on TikTok as Only me, and only you can check |
-| "TikTok session invalid (N in a row). Run `make refresh-cookies` ..." (401 `auth_invalid`) | `NOTIFY_SESSION`: the 1st in a row, then every 12th (about every 3 h). The alert rules see a dead cookie only at the next session probe, so this is the fast path |
+| "TikTok session invalid (N in a row). Run `make refresh-cookies ACCOUNT=reelsmith` ..." (401 `auth_invalid`) | `NOTIFY_SESSION`: the 1st in a row, then every 12th (about every 3 h). The alert rules see a dead cookie only at the next session probe, so this is the fast path |
 | "sidecar unavailable N times in a row; clips are waiting." for 503 `network_before_upload` (the sidecar cannot reach TikTok) or `clock_unsynced` | `NOTIFY_SIDECAR_DOWN`: the 3rd in a row, then every 12th. No alert rule sees either (requests still arrive, nothing is paused). N counts every unavailable answer in a row, but only the answer that lands on the 3rd (15th, 27th, ...) decides: `network_before_upload`, `network_before_upload`, `busy` sends nothing at 3, where the workflow deployed on 2026-10-18 sent it |
 | the same message for any other unavailable answer (503 `busy` or `paused`, sidecar not answering) | only with `NOTIFY_INFO`: `ReelsmithSidecarDown` covers a sidecar that does not answer, `ReelsmithPaused` a pause; `busy` is another upload holding the lock |
 | first TikTok refusal (retried later), set-aside after the 2nd refusal | only with `NOTIFY_INFO` |
@@ -213,7 +213,7 @@ reported before that slot spends an attempt on it; 12:45, 15:45 and 18:45 follow
   20:45, the last tick), overlapping the 21:45 run, so nothing from the previous evening is
   missed. Nothing else in the cluster reads n8n's execution state, so this stays on every run.
 - **09:45 run only, appended to the same message:** the session probe (the sidecar caches it):
-  401 is "cookie expired - run make refresh-cookies"; 502 is "sidecar cannot reach TikTok"; 503 is
+  401 is "cookie expired - run make refresh-cookies ACCOUNT=reelsmith"; 502 is "sidecar cannot reach TikTok"; 503 is
   "no cookie on the sidecar"; no answer is "sidecar down"; any other status is "sidecar session
   check failed".
 
@@ -241,11 +241,11 @@ one is a desk change too.
 | Alert | Severity | Fires when |
 |---|---|---|
 | `ReelsmithSidecarDown` | critical | no successful scrape, or no target at all, for 5 min |
-| `ReelsmithSessionInvalid` | critical | for 5 min: the session probe said invalid (`session_valid` 0), or the cookie file has no session (`cookie_present` 0), or an upload was refused as `auth_invalid` in the last hour. Fix: `make refresh-cookies` in tiktok-sidecar |
+| `ReelsmithSessionInvalid` | critical | for 5 min: the session probe said invalid (`session_valid` 0), or the cookie file has no session (`cookie_present` 0), or an upload was refused as `auth_invalid` in the last hour. Fix: `make refresh-cookies ACCOUNT=reelsmith` in tiktok-sidecar |
 | `ReelsmithLedgerUnreadable` | critical | the ledger cannot be read for 5 min (every upload is refused) |
 | `ReelsmithPostingDisabled` | warning | `POSTING_ENABLED` is not true for 15 min |
 | `ReelsmithPaused` | warning | the failure pause or the attempt-cap pause is on for 5 min (one alert per `reason`) |
-| `ReelsmithAmbiguousUpload` | warning | an upload outcome is unresolved for 5 min (`make ledger-resolve`) |
+| `ReelsmithAmbiguousUpload` | warning | an upload outcome is unresolved for 5 min (`make ledger-resolve ACCOUNT=reelsmith`) |
 | `ReelsmithThrottled` | warning | TikTok said "posting too fast" in the last 30 min; stays up 2 h more |
 | `ReelsmithDispatcherSilent` | warning | no `/api/upload` request for 3.5 h, 13:00-21:00 SAST, unless paused, posting off, or no clip ready. A healthy three-slot day stays under 3 h inside the window; a missed 15:00 or 18:00 slot fires at about 15:36 or 18:36, a missed 12:00 slot at 13:05 |
 | `ReelsmithNoPostToday` | warning | nothing posted by 13:00 SAST (until 22:00), unless the daily attempt cap is used, posting off, a probe said the session is invalid, or no clip ready. The failures pause does **not** silence it |
@@ -483,7 +483,7 @@ one is a desk change too.
       `ssh homelab 'microk8s kubectl -n n8n-live logs deploy/tiktok-sidecar -c tiktok-sidecar --since=24h' | grep '"result":"would_reject"'`
       (no output = nothing would have been refused), change `PROVENANCE_MODE` to `enforce` in
       a PR, merge and sync; that PR also changes the `PROVENANCE_MODE` pin in
-      `workflow-contract.selfcheck.js`. A pod restart (a sync, `make refresh-cookies`) loses
+      `workflow-contract.selfcheck.js`. A pod restart (a sync, `make refresh-cookies ACCOUNT=reelsmith`) loses
       the earlier logs, so read them before any restart.
    Rollback: set `PROVENANCE_MODE` back to `log` (or `off`) and sync; the workflow's own filter
    keeps skipping ineligible clips either way.
@@ -546,7 +546,7 @@ Paste the evidence at each step; nothing moves to the next step without your go.
    - the watchdog is suspended:
      `ssh homelab 'microk8s kubectl -n n8n-live get cronjob reelsmith-publish-watchdog -o jsonpath={.spec.suspend}'`
      prints `true`.
-4. **`make refresh-cookies`, once, regardless.** You log in; the probe says valid.
+4. **`make refresh-cookies ACCOUNT=reelsmith`, once, regardless.** You log in; the probe says valid.
 5. **Dry run.** `scripts/deploy-workflow.sh --workflow-id <ID> --dry-run` (n8n API key on
    stdin, shortest expiry; it connects as `homelab-tunnel`, see Deploy step 2). A dry-run
    deploy is saved, never published, so it does not run 36 times a day; execute it once by
@@ -604,8 +604,8 @@ click "Revert Local Changes"** on the cluster's Syncthing folder: it deletes eve
 - **Ambiguous upload** (it may or may not have posted), or a clip **blocked** by an earlier
   unresolved upload (409 `ambiguous`):
   1. check the account, then in `tiktok-sidecar` run the line that matches:
-     `make ledger-resolve KEY='<job>/<filename>' OUTCOME=posted`
-     `make ledger-resolve KEY='<job>/<filename>' OUTCOME=not_posted`
+     `make ledger-resolve ACCOUNT=reelsmith KEY='<job>/<filename>' OUTCOME=posted`
+     `make ledger-resolve ACCOUNT=reelsmith KEY='<job>/<filename>' OUTCOME=not_posted`
      Keep the single quotes: clip names contain spaces, and an unquoted `KEY` splits at the first
      one. Here `<filename>` is the clip's file name including `.mp4`.
      - `OUTCOME=posted` works only while the ledger says ambiguous (its last row for the key is
@@ -660,7 +660,7 @@ click "Revert Local Changes"** on the cluster's Syncthing folder: it deletes eve
   `851cbce7386b47959c6136cc3fa9758e/02_Smart home and mobile gear.mp4`, refused 2026-10-31,
   ledger key free. The claim is the only thing stopping that clip from being uploaded again: the
   ledger's last row for the key is `failed`, so the sidecar treats the key as free, answers no 409
-  `duplicate`, and `make ledger-resolve` refuses both outcomes ("only an ambiguous clip can be
+  `duplicate`, and `make ledger-resolve ACCOUNT=reelsmith` refuses both outcomes ("only an ambiguous clip can be
   resolved; it is free"). To give one a retry:
   1. read the claim, and go on only if it shows `failed`, `publish_rejected` and 502:
      `ssh homelab 'microk8s kubectl -n n8n-live exec deploy/n8n-application-worker -- cat "/data/reelsmith-inbox/reelsmith-inbox/<job>/.claims/<filename>.json"'`;
@@ -668,7 +668,7 @@ click "Revert Local Changes"** on the cluster's Syncthing folder: it deletes eve
      the ledger cannot record that post, and releasing the claim would upload the clip again. Its
      manifest then never archives;
   3. only if the clip is not on the account, in `tiktok-sidecar` run
-     `make ledger-resolve KEY='<job>/<filename>' OUTCOME=not_posted` and expect it to be refused
+     `make ledger-resolve ACCOUNT=reelsmith KEY='<job>/<filename>' OUTCOME=not_posted` and expect it to be refused
      with "...; it is free" (or "no ledger rows for that clip_key"): the refusal freed the key and
      there is nothing to record. If it succeeds instead, the key was still ambiguous and is now
      resolved as not posted: go on. If it is refused for any other reason (for example "...; it

@@ -46,7 +46,7 @@ spec:
     - name: reelsmith.rules
       rules:
         # No scrape for 5m, or no target at all (ServiceMonitor or Service gone). A restart
-        # (sync, make refresh-cookies) is a short Recreate outage and stays under 5m.
+        # (sync, make refresh-cookies ACCOUNT=reelsmith) is a short Recreate outage and stays under 5m.
         - alert: ReelsmithSidecarDown
           expr: up{job="tiktok-sidecar", namespace="n8n-live"} == 0 or absent(up{job="tiktok-sidecar", namespace="n8n-live"})
           for: 5m
@@ -62,7 +62,7 @@ spec:
               then its events and logs.
 
         # reelsmith_session_valid is the latest session probe: 1 valid, 0 invalid, -1 unknown.
-        # Only 0 pages; -1 (after every restart, make refresh-cookies included, or before
+        # Only 0 pages; -1 (after every restart, make refresh-cookies ACCOUNT=reelsmith included, or before
         # any probe) must not page by itself.
         # THIS RULE IS ONLY AS FAST AS THE PROBE CADENCE. A dead cookie that is still on
         # disk changes nothing here until a probe runs: session_valid keeps its last verdict
@@ -93,12 +93,12 @@ spec:
             severity: critical
             namespace: n8n-live
           annotations:
-            summary: The TikTok session is invalid; run make refresh-cookies
+            summary: The TikTok session is invalid; run make refresh-cookies ACCOUNT=reelsmith
             description: >-
               The TikTok session cookie is dead or missing: the session probe said invalid,
               the cookie file has no session, or an upload was refused as auth_invalid in the
               last hour. Every upload is refused until it is replaced. On the Mac, in the
-              tiktok-sidecar repo, run make refresh-cookies (log in, it replaces the Secret
+              tiktok-sidecar repo, run make refresh-cookies ACCOUNT=reelsmith (log in, it replaces the Secret
               and restarts the sidecar). The alert clears up to 1 hour after the last
               auth_invalid reply.
 
@@ -157,7 +157,7 @@ spec:
             description: >-
               {{ $value }} upload(s) ended without a known outcome (timeout, restart or crash)
               and may be on TikTok as Only me. Each blocks its clip until resolved: check
-              TikTok Studio, then make ledger-resolve KEY=job/file.mp4 OUTCOME=posted or
+              TikTok Studio, then make ledger-resolve ACCOUNT=reelsmith KEY=job/file.mp4 OUTCOME=posted or
               OUTCOME=not_posted in the tiktok-sidecar repo.
 
         # Edge-triggered on the timestamp of the newest publish_throttled ledger row, so it
@@ -241,7 +241,7 @@ spec:
               cap is not reached, clips are ready, and no session probe has said invalid. The
               session may be dead without a probe saying so (TikTok then refuses each upload as
               publish_rejected, status code 7, and two refusals pause posting): check
-              ledger.failures.jsonl and the sidecar log, then run make refresh-cookies in
+              ledger.failures.jsonl and the sidecar log, then run make refresh-cookies ACCOUNT=reelsmith in
               tiktok-sidecar if the session is dead.
 
         - alert: ReelsmithClipsSetAside

@@ -16,10 +16,10 @@ spec:
   # the inbox) are ReadWriteOnce. On this single node that still lets pods share
   # them; on more than one node a surge pod could not attach them, and a
   # rolling update would hang.
-  # Cost of Recreate: every restart (a sync, `make refresh-cookies`) is a short
+  # Cost of Recreate: every restart (a sync, `make refresh-cookies ACCOUNT=reelsmith`) is a short
   # outage, and n8n treats it as retryable. A restart DURING an upload kills it
   # after the 30 s grace period. That clip is then `interrupted` (ambiguous:
-  # resolve it with `make ledger-resolve`), so restart outside the ~15 minutes
+  # resolve it with `make ledger-resolve ACCOUNT=reelsmith`), so restart outside the ~15 minutes
   # after a posting slot.
   replicas: 1
   strategy:

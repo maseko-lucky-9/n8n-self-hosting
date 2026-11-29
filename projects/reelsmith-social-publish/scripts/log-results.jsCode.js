@@ -367,8 +367,8 @@ function releaseSteps(withLedger, fixLine) {
     return `\n1. Fix the clip (re-export it), or leave it set aside.\n2. To let n8n retry it, release the n8n claim:\n${release}`;
   }
   return '\n1. Check TikTok, then in tiktok-sidecar run the line that matches:'
-    + `\nmake ledger-resolve KEY=${key} OUTCOME=posted`
-    + `\nmake ledger-resolve KEY=${key} OUTCOME=not_posted`
+    + `\nmake ledger-resolve ACCOUNT=reelsmith KEY=${key} OUTCOME=posted`
+    + `\nmake ledger-resolve ACCOUNT=reelsmith KEY=${key} OUTCOME=not_posted`
     + '\nIf it is refused with "no ledger rows" or "it is free", the upload never reached TikTok: go to 2.'
     + '\n2. Release the n8n claim (the clip is retried; one resolved as posted comes back as a 409 duplicate and its manifest archives):'
     + `\n${release}`;
@@ -391,7 +391,7 @@ function queue(list, text, always = false) {
 const provenanceRejected = outcome.kind === 'needs_you' && outcome.code === 'provenance_rejected';
 const clipFault = outcome.kind === 'needs_you' && (outcome.httpStatus === 400 || outcome.httpStatus === 413 || provenanceRejected);
 if (outcome.kind === 'auth_invalid' && due(authCount, AUTH_ALERT_AFTER)) {
-  queue(safety, `🔑 Reelsmith: TikTok session invalid (${authCount} in a row). Run \`make refresh-cookies\` in tiktok-sidecar; clips wait and retry every 15 min.` + detail,
+  queue(safety, `🔑 Reelsmith: TikTok session invalid (${authCount} in a row). Run \`make refresh-cookies ACCOUNT=reelsmith\` in tiktok-sidecar; clips wait and retry every 15 min.` + detail,
     NOTIFY_SESSION);
 } else if (retryRefused) {
   // Routine (about 2 a day): informational, a failed send is only logged.
