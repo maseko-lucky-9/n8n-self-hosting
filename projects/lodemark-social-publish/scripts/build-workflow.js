@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Assembles workflow/ascendlore-social-publish.json from the Code-node scripts plus the node
+// Assembles workflow/lodemark-social-publish.json from the Code-node scripts plus the node
 // definitions below. Never edit the JSON by hand: edit a script or this file, then run
 // `node build-workflow.js`. publish-logic.check.js fails if the committed JSON drifts from this.
 //
@@ -21,15 +21,15 @@
 const fs = require('fs');
 const path = require('path');
 
-const WORKFLOW_FILE = path.join(__dirname, '..', 'workflow', 'ascendlore-social-publish.json');
-const WORKFLOW_NAME = 'Ascendlore Social Publish';
-const ACCOUNT = 'ascendlore';
+const WORKFLOW_FILE = path.join(__dirname, '..', 'workflow', 'lodemark-social-publish.json');
+const WORKFLOW_NAME = 'Lodemark Social Publish';
+const ACCOUNT = 'lodemark';
 // Short in-cluster name (resolved through the pod's DNS search path); the fully qualified
 // form trips disclosure-sweep.sh.
 const SIDECAR_UPLOAD_URL = 'http://tiktok-sidecar.n8n-live.svc:8000/api/upload';
 // The credential is created by the owner in the n8n UI (type "YouTube OAuth2 API"); the id
 // below is a placeholder that import-workflows.sh accepts. Never put a real id or secret here.
-const YOUTUBE_CREDENTIAL = { id: 'REPLACE_ASCENDLORE_YOUTUBE_OAUTH2', name: 'Ascendlore YouTube OAuth2' };
+const YOUTUBE_CREDENTIAL = { id: 'REPLACE_LODEMARK_YOUTUBE_OAUTH2', name: 'Lodemark YouTube OAuth2' };
 
 // YouTube visibility of every upload. The first week is hidden: `unlisted` until the owner has checked
 // the first 7 clips, then `public` (together with the sidecar's accounts.yaml visibility). Anything
@@ -154,7 +154,7 @@ function buildWorkflow() {
       typeVersion: 4.2,
       position: [1760, 200],
       notesInFlow: true,
-      notes: 'tiktok-sidecar Contract v1, account ascendlore. No retries here: Record TikTok keeps the attempt count (3 max) and a later run retries; the sidecar ledger refuses duplicates.',
+      notes: 'tiktok-sidecar Contract v1, account lodemark. No retries here: Record TikTok keeps the attempt count (3 max) and a later run retries; the sidecar ledger refuses duplicates.',
       continueOnFail: true,
       retryOnFail: false,
     },
@@ -204,7 +204,7 @@ function buildWorkflow() {
     },
     nodes,
     connections,
-    tags: [{ name: 'ascendlore' }, { name: 'social-publish' }],
+    tags: [{ name: 'lodemark' }, { name: 'social-publish' }],
   };
 }
 

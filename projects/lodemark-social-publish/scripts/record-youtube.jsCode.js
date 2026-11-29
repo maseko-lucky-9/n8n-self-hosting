@@ -41,7 +41,7 @@ try {
     // Hidden first week: tell the owner it is NOT public and where to review and publish it. A failed
     // send is carried as an error (Finalize fails the run at the end), never thrown here.
     try {
-      await sendAlert(`Ascendlore YouTube: uploaded as UNLISTED (not public yet).\nfile: ${prep.filename}\nwatch: https://youtu.be/${outcome.videoId}\npublish: https://studio.youtube.com/video/${outcome.videoId}/edit (Visibility > Public)`);
+      await sendAlert(`Lodemark YouTube: uploaded as UNLISTED (not public yet).\nfile: ${prep.filename}\nwatch: https://youtu.be/${outcome.videoId}\npublish: https://studio.youtube.com/video/${outcome.videoId}/edit (Visibility > Public)`);
     } catch (e) {
       errors.push('youtube unlisted notice: ' + String((e && e.message) || e).slice(0, 120));
     }

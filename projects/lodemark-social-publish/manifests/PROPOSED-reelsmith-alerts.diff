@@ -2,10 +2,10 @@ PROPOSED PATCH, NOT APPLIED. A patch file only: reelsmith-social-publish is not 
 
 Why: the multi-account sidecar labels reelsmith_posted_today, reelsmith_paused,
 reelsmith_session_valid, reelsmith_cookie_present and reelsmith_backlog_ready by account
-(tiktok-sidecar sidecar/metrics.py, _by_account), so once ascendlore is an account these
+(tiktok-sidecar sidecar/metrics.py, _by_account), so once lodemark is an account these
 two rules would mix its series into reelsmith's: ReelsmithNoPostToday would be silenced by
-ascendlore's paused/invalid/empty-backlog series (every `unless on ()` clause matches any
-account), and ReelsmithBacklogLow would fire on ascendlore's backlog.
+lodemark's paused/invalid/empty-backlog series (every `unless on ()` clause matches any
+account), and ReelsmithBacklogLow would fire on lodemark's backlog.
 
 What it changes:
 - manifests/reelsmith-alerts-prometheusrule.yaml: account="reelsmith" on the posted_today,
@@ -14,7 +14,7 @@ What it changes:
   are: with one reelsmith series on each side they still join on nothing.
 - tests/reelsmith-alerts.test.yml: the same label on those series in the NoPostToday,
   BacklogLow and healthy-day tests (and on their expected labels), plus a new test that
-  ascendlore's paused/invalid/empty series neither silence NoPostToday nor trigger BacklogLow.
+  lodemark's paused/invalid/empty series neither silence NoPostToday nor trigger BacklogLow.
   Against the UNPATCHED rule that new test fails; with the patch it passes.
 - tests/reelsmith-outage-2026-10-30.test.yml, tests/reelsmith-three-slots.test.yml: their
   replayed series get account="reelsmith" (session_valid, cookie_present, paused,
@@ -30,18 +30,18 @@ Left alone on purpose (they need a decision, not a mechanical matcher):
 - reelsmith_posting_enabled (line 230) has NO account label (a global setting): a matcher
   there would never match and would stop silencing.
 - reelsmith_requests_total (line 90, ReelsmithSessionInvalid) has no account label: an
-  auth_invalid answered to ascendlore raises reelsmith's SessionInvalid, and with
+  auth_invalid answered to lodemark raises reelsmith's SessionInvalid, and with
   session_valid now per-account the alert can show up as two label sets.
 - The other reelsmith_* selectors (lines 88-89, 106, 119, 134, 150, 169-170, 197-201, 248)
-  also see ascendlore's series; ReelsmithPaused and ReelsmithAmbiguousUpload will fire for
-  ascendlore too, with an account label in the alert.
+  also see lodemark's series; ReelsmithPaused and ReelsmithAmbiguousUpload will fire for
+  lodemark too, with an account label in the alert.
 
 Order: the label exists only on the multi-account sidecar. The image running now does not
 export it, so apply this in the SAME rollout as the multi-account sidecar, not before: until
 then these two alerts would match nothing.
 
-Check:  git apply --check projects/ascendlore-social-publish/manifests/PROPOSED-reelsmith-alerts.diff
-Apply:  git apply projects/ascendlore-social-publish/manifests/PROPOSED-reelsmith-alerts.diff
+Check:  git apply --check projects/lodemark-social-publish/manifests/PROPOSED-reelsmith-alerts.diff
+Apply:  git apply projects/lodemark-social-publish/manifests/PROPOSED-reelsmith-alerts.diff
 Verify: sh projects/reelsmith-social-publish/tests/run-promtool-tests.sh
 
 --- a/projects/reelsmith-social-publish/manifests/reelsmith-alerts-prometheusrule.yaml	2026-11-29 10:49:05
@@ -291,27 +291,27 @@ Verify: sh projects/reelsmith-social-publish/tests/run-promtool-tests.sh
                summary: Fewer than 10 Reelsmith clips are ready to post
                description: "Only 9 clip(s) are ready to post, about 3 days at 3 a day. Export more from Reelsmith on the Mac (they reach the cluster through Syncthing)."
 +
-+  # Another account's series (ascendlore) must not silence or trigger reelsmith's alerts.
++  # Another account's series (lodemark) must not silence or trigger reelsmith's alerts.
 +  - name: NoPostToday and BacklogLow ignore another account's series
 +    interval: 1m
 +    input_series:
 +      - {series: 'reelsmith_posted_today{job="tiktok-sidecar",namespace="n8n-live",account="reelsmith"}', values: '0x800'}
-+      - {series: 'reelsmith_posted_today{job="tiktok-sidecar",namespace="n8n-live",account="ascendlore"}', values: '1x800'}
++      - {series: 'reelsmith_posted_today{job="tiktok-sidecar",namespace="n8n-live",account="lodemark"}', values: '1x800'}
 +      - {series: 'reelsmith_paused{job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",reason="attempt_cap"}', values: '0x800'}
-+      - {series: 'reelsmith_paused{job="tiktok-sidecar",namespace="n8n-live",account="ascendlore",reason="attempt_cap"}', values: '1x800'}
++      - {series: 'reelsmith_paused{job="tiktok-sidecar",namespace="n8n-live",account="lodemark",reason="attempt_cap"}', values: '1x800'}
 +      - {series: 'reelsmith_posting_enabled{job="tiktok-sidecar",namespace="n8n-live"}', values: '1x800'}
 +      - {series: 'reelsmith_session_valid{job="tiktok-sidecar",namespace="n8n-live",account="reelsmith"}', values: '1x800'}
-+      - {series: 'reelsmith_session_valid{job="tiktok-sidecar",namespace="n8n-live",account="ascendlore"}', values: '0x800'}
++      - {series: 'reelsmith_session_valid{job="tiktok-sidecar",namespace="n8n-live",account="lodemark"}', values: '0x800'}
 +      - {series: 'reelsmith_backlog_ready{job="tiktok-sidecar",namespace="n8n-live",account="reelsmith"}', values: '20x800'}
-+      - {series: 'reelsmith_backlog_ready{job="tiktok-sidecar",namespace="n8n-live",account="ascendlore"}', values: '0x800'}
++      - {series: 'reelsmith_backlog_ready{job="tiktok-sidecar",namespace="n8n-live",account="lodemark"}', values: '0x800'}
 +    alert_rule_test:
-+      # ascendlore is paused, invalid and empty; reelsmith has posted nothing and still alerts
++      # lodemark is paused, invalid and empty; reelsmith has posted nothing and still alerts
 +      - eval_time: 700m
 +        alertname: ReelsmithNoPostToday
 +        exp_alerts:
 +          - exp_labels: {severity: warning, namespace: n8n-live, job: tiktok-sidecar, account: reelsmith}
 +            exp_annotations: *no_post_today
-+      # ascendlore's empty backlog is not reelsmith's
++      # lodemark's empty backlog is not reelsmith's
 +      - {eval_time: 700m, alertname: ReelsmithBacklogLow, exp_alerts: []}
 --- a/projects/reelsmith-social-publish/tests/reelsmith-outage-2026-10-30.test.yml	2026-11-29 10:51:42
 +++ b/projects/reelsmith-social-publish/tests/reelsmith-outage-2026-10-30.test.yml	2026-11-29 10:52:20

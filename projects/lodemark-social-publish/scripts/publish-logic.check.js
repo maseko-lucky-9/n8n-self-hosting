@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Falsifiable checks for the Ascendlore Social Publish workflow: slot gate, claim/record
+// Falsifiable checks for the Lodemark Social Publish workflow: slot gate, claim/record
 // logic, per-platform retries, ambiguity, independence, isolation, and the workflow contract.
 // The Code nodes run the way n8n runs them, against temp copies of the PVC layout, and the
 // built workflow's connections are walked (check-harness.js). Plain node, no dependencies.
@@ -13,7 +13,7 @@ const { execFileSync } = require('child_process');
 const h = require('./check-harness');
 const { render, WORKFLOW_FILE, WORKFLOW_NAME, SIDECAR_UPLOAD_URL } = require('./build-workflow');
 
-const s = h.suite('ascendlore publish logic');
+const s = h.suite('lodemark publish logic');
 const D1 = '2026-11-30'; // a Monday
 const D2 = '2026-12-01';
 const at = (day, hm) => `${day}T${hm}:00${h.SAST}`;
@@ -81,7 +81,7 @@ s.check('a second run in the same slot picks nothing, whether the first run post
   h.addJob(raced, 'jobA', { rows: clips('01.mp4') });
   const fsImpl = Object.create(fs);
   fsImpl.openSync = (p, flags, mode) => {
-    if (String(p).includes(`${path.sep}.ascendlore${path.sep}slots${path.sep}`) && (flags & fs.constants.O_EXCL)) fs.writeFileSync(p, 'other run');
+    if (String(p).includes(`${path.sep}.lodemark${path.sep}slots${path.sep}`) && (flags & fs.constants.O_EXCL)) fs.writeFileSync(p, 'other run');
     return fs.openSync(p, flags, mode);
   };
   const lost = await run(raced, at(D1, '18:00'), { fsImpl });
@@ -219,7 +219,7 @@ s.check('platforms are independent: TikTok failing never blocks YouTube, and a d
   const r = await run(down, at(D1, '18:00'), { stubs: { youtube: ytFails }, telegramFails: true });
   assert.equal(r.calls.tiktok.length, 1, 'TikTok ran after the YouTube alert failed');
   assert.ok(claimsOf(down, 'jobA').includes('only.mp4.tiktok.posted.json'));
-  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*youtube alert/);
+  assert.match(String(r.error && r.error.message), /Lodemark publish: .*youtube alert/);
   assert.doesNotMatch(String(r.error.message), /SECRET|token/);
 });
 
@@ -246,7 +246,7 @@ s.check('dry run: nothing is recorded, YouTube is skipped, the sidecar is asked 
   assert.equal(r.calls.youtube.length, 0);
   assert.equal(r.calls.tiktok.length, 1);
   assert.equal(r.calls.tiktok[0].dryRun, true);
-  assert.equal(h.exists(path.join(root, '.ascendlore')), false, 'a dry run writes no state');
+  assert.equal(h.exists(path.join(root, '.lodemark')), false, 'a dry run writes no state');
   assert.deepEqual(claimsOf(root, 'jobA'), []);
   assert.equal(h.exists(path.join(h.inboxOf(root), 'jobA', 'results.log.csv')), false);
   assert.ok(h.exists(manifestOf(root, 'jobA')));
@@ -325,7 +325,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
   const b = await pickAndPrepare(grown, () => { fs.rmSync(clipOf(grown)); fs.writeFileSync(clipOf(grown), 'G'.repeat(5000)); });
   assert.deepEqual(b.seen, []);
   assert.equal(b.out.json.results.youtube.code, 'clip_changed');
-  // 4. The job folder swapped for a symlink to a folder outside the ascendlore inbox: nothing is read
+  // 4. The job folder swapped for a symlink to a folder outside the lodemark inbox: nothing is read
   //    or written there. One target is off the volume; the other is reelsmith's own synced folder on
   //    the SAME volume (inside the PVC root, so a check against the PVC root would let it through).
   for (const where of [(root) => path.join(path.dirname(root), 'elsewhere'), (root) => path.join(root, 'reelsmith-inbox', 'rjob')]) {
@@ -342,7 +342,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
     assert.deepEqual(c.seen, [], elsewhere);
     assert.equal(c.out.json.ytRun, false);
     assert.equal(c.out.json.results.youtube.code, 'unsafe_clip', elsewhere);
-    assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the ascendlore inbox');
+    assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the lodemark inbox');
   }
   // 5. Swapped for a file far over the limit (sparse, 300 MiB): refused on its fstat size, not one byte read.
   const huge = h.makeRoot();
@@ -364,7 +364,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
 });
 
 s.check('a symlinked results log is refused: nothing is written through it, and both platforms still post', async () => {
-  // results.log.csv lives under .ascendlore/state/results/<job>.log.csv; the link is planted there.
+  // results.log.csv lives under .lodemark/state/results/<job>.log.csv; the link is planted there.
   const link = (root, target) => {
     fs.mkdirSync(path.join(h.ownState(root), 'results'), { recursive: true });
     fs.symlinkSync(target, path.join(h.ownState(root), 'results', 'jobA.log.csv'));
@@ -376,7 +376,7 @@ s.check('a symlinked results log is refused: nothing is written through it, and 
   link(victimRoot, victim);
   const r = await run(victimRoot, at(D1, '18:00'));
   assert.equal(fs.readFileSync(victim, 'utf8'), 'keep\n', 'the symlink target was written to');
-  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*results log/);
+  assert.match(String(r.error && r.error.message), /Lodemark publish: .*results log/);
   assert.equal(r.calls.tiktok.length, 1, 'TikTok still ran');
   assert.ok(claimsOf(victimRoot, 'jobA').includes('only.mp4.youtube.posted.json'));
   assert.ok(claimsOf(victimRoot, 'jobA').includes('only.mp4.tiktok.posted.json'));
@@ -473,7 +473,7 @@ s.check('sidecar answers that can never succeed end TikTok at once (400, 413, 42
     const a = attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1);
     assert.deepEqual([a.outcome, a.permanent], ['failed', true], `${status} ${body.code}`);
     assert.equal(first.alerts.filter((t) => /TikTok/.test(t)).length, 1, `${status}: one alert`);
-    if (body.code === 'unknown_account') assert.match(first.alerts.find((t) => /TikTok/.test(t)), /sidecar does not know the account "ascendlore"/);
+    if (body.code === 'unknown_account') assert.match(first.alerts.find((t) => /TikTok/.test(t)), /sidecar does not know the account "lodemark"/);
     else assert.match(first.alerts.find((t) => /TikTok/.test(t)), /failed for good/);
     for (const [day, t] of [[D1, '19:00'], [D1, '23:00'], [D2, '18:00']]) assert.equal((await run(root, at(day, t))).calls.tiktok.length, 0, `${status} ${day} ${t}`);
     assert.equal(h.exists(manifestOf(root, 'jobA')), false, `${status}: YouTube posted and TikTok is out: archived`);
@@ -535,7 +535,7 @@ s.check('an answer that may have posted is ambiguous and never retried: 409 othe
     assert.deepEqual([a.outcome, a.code], ['ambiguous', code], label);
     const alert = first.alerts.find((t) => /TikTok/.test(t));
     assert.match(alert, /outcome unknown/, label);
-    assert.ok(alert.includes("make ledger-resolve ACCOUNT=ascendlore KEY='jobA/only.mp4' OUTCOME=posted|not_posted"), label);
+    assert.ok(alert.includes("make ledger-resolve ACCOUNT=lodemark KEY='jobA/only.mp4' OUTCOME=posted|not_posted"), label);
     for (const [day, t] of [[D1, '19:00'], [D1, '23:00'], [D2, '18:00']]) assert.equal((await run(root, at(day, t))).calls.tiktok.length, 0, `${label} ${day} ${t}`);
   }
 });
@@ -781,7 +781,7 @@ s.check('a manual resolution drops in the documented JSON: the posted record plu
   h.addJob(root, 'jobA', { rows: clips('only.mp4') });
   const first = await run(root, at(D1, '18:00'), { stubs: { youtube: ytTimesOut } });
   const alert = first.alerts.find((t) => /outcome unknown/.test(t) && /YouTube/.test(t));
-  const ledger = /(\/\S*youtube-posted\/[0-9a-f]{64}\.json)/.exec(alert)[1].replace(/^.*\/\.ascendlore\/state/, h.ownState(root));
+  const ledger = /(\/\S*youtube-posted\/[0-9a-f]{64}\.json)/.exec(alert)[1].replace(/^.*\/\.lodemark\/state/, h.ownState(root));
   fs.writeFileSync(ledger, '{"state":"posted","videoId":"manual12345"}\n');
   fs.writeFileSync(h.stateFile(root, 'jobA', 'only.mp4.youtube.posted.json'), '{"postedAt":"2026-11-30T16:00:00.000Z"}\n');
   h.addJob(root, 'jobB', { rows: [{ filename: 'copy.mp4', fill: 'jobA/only.mp4' }] });
@@ -796,7 +796,7 @@ s.check('Pick Due Clip refuses to run, with one alert a day, when a Syncthing ma
     for (const marker of ['.stfolder', '.stignore']) {
       const root = h.makeRoot();
       h.addJob(root, 'jobA', { rows: clips('only.mp4') });
-      const dir = where === 'root' ? root : path.join(root, '.ascendlore');
+      const dir = where === 'root' ? root : path.join(root, '.lodemark');
       fs.mkdirSync(dir, { recursive: true });
       if (marker === '.stfolder') fs.mkdirSync(path.join(dir, marker)); else fs.writeFileSync(path.join(dir, marker), '');
       const label = `${marker} in ${where}`;
@@ -930,11 +930,11 @@ s.check('deploy-workflow.sh --live refuses while the YouTube credential is still
   const script = h.readSource('deploy-workflow.sh');
   const m = /<<'JS'[^\n]*\n(const fs = require\('fs'\);\nconst \[backup, payload, mode\][\s\S]*?)\nJS\n/.exec(script);
   assert.ok(m, 'credential merge step not found in deploy-workflow.sh');
-  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ascendlore-deploy-'));
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'lodemark-deploy-'));
   const js = path.join(dir, 'merge.js');
   fs.writeFileSync(js, m[1]);
   const payload = path.join(dir, 'payload.json');
-  fs.writeFileSync(payload, JSON.stringify({ name: 'x', nodes: [{ name: 'YouTube Upload', credentials: { youTubeOAuth2Api: { id: 'REPLACE_ASCENDLORE_YOUTUBE_OAUTH2', name: 'Ascendlore YouTube OAuth2' } } }], connections: {}, settings: {} }));
+  fs.writeFileSync(payload, JSON.stringify({ name: 'x', nodes: [{ name: 'YouTube Upload', credentials: { youTubeOAuth2Api: { id: 'REPLACE_LODEMARK_YOUTUBE_OAUTH2', name: 'Lodemark YouTube OAuth2' } } }], connections: {}, settings: {} }));
   const live = (credentials) => { const f = path.join(dir, `live-${Math.random().toString(36).slice(2)}.json`); fs.writeFileSync(f, JSON.stringify({ nodes: [{ name: 'YouTube Upload', ...(credentials ? { credentials } : {}) }] })); return f; };
   const merge = (backup, mode) => spawnSync(process.execPath, [js, backup, payload, mode], { encoding: 'utf8' });
   const unbound = live(null);
@@ -956,7 +956,7 @@ s.check('isolation on the shared volume: reelsmith\'s real layout at the same PV
   const root = h.makeRoot();
   h.addJob(root, 'jobA', { rows: [...clips('a.mp4', 'b.mp4'), { filename: 'untitled.mp4', title: '' }] }); // the untitled row writes notices.json
   // reelsmith's own tree, as it is on the volume: its synced folder with a READY clip, claims and results
-  // log, and its flat .slots and .state at the PVC root (same marker name as ascendlore's today).
+  // log, and its flat .slots and .state at the PVC root (same marker name as lodemark's today).
   const rjob = path.join(root, 'reelsmith-inbox', 'rjob');
   fs.mkdirSync(path.join(rjob, '.claims'), { recursive: true });
   fs.writeFileSync(path.join(rjob, 'manifest.csv'), 'filename,title,description,hashtags,source,segment_origin\r\nr.mp4,reel title,reel text,[],youtube,chapters\r\n');
@@ -974,14 +974,14 @@ s.check('isolation on the shared volume: reelsmith\'s real layout at the same PV
     const r = await run(root, at(day, t), opts);
     posted.push(...r.calls.youtube.map((c) => c.clip), ...r.calls.tiktok.map((c) => c.clip_path));
   }
-  assert.ok(posted.length > 0 && posted.every((c) => c.startsWith('jobA/')), `a clip outside the ascendlore inbox was posted: ${posted}`);
+  assert.ok(posted.length > 0 && posted.every((c) => c.startsWith('jobA/')), `a clip outside the lodemark inbox was posted: ${posted}`);
   const after = h.snapshot(root);
-  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`) || k.startsWith(`.ascendlore${path.sep}`);
-  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} is outside the ascendlore folders and changed or is new`);
+  const mine = (k) => k.startsWith(`lodemark-inbox${path.sep}`) || k.startsWith(`.lodemark${path.sep}`);
+  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} is outside the lodemark folders and changed or is new`);
   for (const k of Object.keys(before)) if (!mine(k)) assert.ok(k in after, `${k} vanished`);
-  assert.deepEqual(h.listDir(root), ['.ascendlore', '.slots', '.state', 'ascendlore-inbox', 'reelsmith-inbox']);
-  assert.deepEqual(h.listDir(path.join(root, '.ascendlore')), ['slots', 'state']);
-  assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`, `${D2}-0.json`], "reelsmith's marker for the same day did not take ascendlore's slot");
+  assert.deepEqual(h.listDir(root), ['.lodemark', '.slots', '.state', 'lodemark-inbox', 'reelsmith-inbox']);
+  assert.deepEqual(h.listDir(path.join(root, '.lodemark')), ['slots', 'state']);
+  assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`, `${D2}-0.json`], "reelsmith's marker for the same day did not take lodemark's slot");
   assert.deepEqual(h.listDir(h.ownState(root)), ['clips', 'manifest-index.json', 'notices.json', 'results', 'youtube-posted']);
 });
 
@@ -989,7 +989,7 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   const text = fs.readFileSync(WORKFLOW_FILE, 'utf8');
   assert.equal(text, render(), 'committed JSON differs from build-workflow.js output: run node build-workflow.js');
   const wf = JSON.parse(text);
-  assert.equal(wf.name, 'Ascendlore Social Publish');
+  assert.equal(wf.name, 'Lodemark Social Publish');
   assert.equal(wf.name, WORKFLOW_NAME);
   assert.equal(wf.active, false);
   for (const k of ['id', 'shared', 'meta', 'pinData', 'versionId', 'activeVersion']) assert.ok(!(k in wf), k);
@@ -999,7 +999,7 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   const fields = up.parameters.bodyParameters.parameters;
   assert.deepEqual(fields.map((f) => f.name).sort(), ['account', 'caption', 'clip_path', 'clip_source', 'dry_run', 'hashtags', 'segment_origin', 'source']);
   const value = Object.fromEntries(fields.map((f) => [f.name, f.value]));
-  assert.equal(value.account, 'ascendlore');
+  assert.equal(value.account, 'lodemark');
   assert.equal(value.source, 'n8n');
   const reelsmithFile = path.join(__dirname, '..', '..', 'reelsmith-social-publish', 'workflow', 'reelsmith-social-publish.json');
   if (fs.existsSync(reelsmithFile)) {
@@ -1020,12 +1020,12 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   assert.equal(yt.parameters.binaryProperty, 'data');
   assert.deepEqual(Object.keys(yt.credentials), ['youTubeOAuth2Api']);
   assert.match(yt.credentials.youTubeOAuth2Api.id, /^REPLACE_[A-Z0-9_]+$/);
-  assert.equal(yt.credentials.youTubeOAuth2Api.name, 'Ascendlore YouTube OAuth2');
+  assert.equal(yt.credentials.youTubeOAuth2Api.name, 'Lodemark YouTube OAuth2');
   // Reachability: every node is wired, and Finalize is the only end.
   const targets = new Set(Object.values(wf.connections).flatMap((c) => c.main.flat().map((x) => x.node)));
   for (const n of wf.nodes) assert.ok(n.name === 'Schedule' || targets.has(n.name), `${n.name} unreachable`);
   assert.deepEqual(wf.nodes.filter((n) => !wf.connections[n.name]).map((n) => n.name), ['Finalize']);
-  // Code: ascendlore paths only, one DRY_RUN switch, timeouts consistent.
+  // Code: lodemark paths only, one DRY_RUN switch, timeouts consistent.
   for (const n of wf.nodes.filter((x) => x.parameters.jsCode)) {
     const codeLines = n.parameters.jsCode.split('\n').filter((l) => !/^\s*\/\//.test(l));
     // The shared PVC root is reelsmith's mount point; nothing else in the code may name reelsmith.
@@ -1034,8 +1034,8 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   }
   const common = fs.readFileSync(path.join(__dirname, 'common.jsCode.js'), 'utf8');
   assert.match(common, /const DATA_ROOT = '\/data\/reelsmith-inbox';/); // the shared PVC root, reelsmith's mount
-  assert.match(common, /const INBOX = path\.join\(DATA_ROOT, 'ascendlore-inbox'\);/);
-  assert.match(common, /const OWN_ROOT = path\.join\(DATA_ROOT, '\.ascendlore'\);/);
+  assert.match(common, /const INBOX = path\.join\(DATA_ROOT, 'lodemark-inbox'\);/);
+  assert.match(common, /const OWN_ROOT = path\.join\(DATA_ROOT, '\.lodemark'\);/);
   assert.match(common, /const SLOT_DIR = path\.join\(OWN_ROOT, 'slots'\);/);
   assert.match(common, /const STATE_DIR = path\.join\(OWN_ROOT, 'state'\);/);
   assert.equal(h.CODE_FILES['Pick Due Clip'], 'pick-due-clip.jsCode.js');

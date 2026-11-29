@@ -34,14 +34,14 @@ const { day: today, minutes: minuteOfDay } = localParts(nowMs);
 // A Syncthing folder rooted over the state directory (or the volume root) would sync our state
 // (and could be overwritten from the Mac): refuse to run at all, with one alert a day.
 {
-  const found = SYNC_MARKERS.flatMap((m) => [[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]
+  const found = SYNC_MARKERS.flatMap((m) => [[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.lodemark']]
     .map(([dir, where]) => ({ file: path.join(dir, m), name: m, where }))).filter((x) => lstatOrNull(x.file));
   if (found.length) {
     const list = found.map((x) => `${x.name} in ${x.where}`).join(', ');
     if (!DRY_RUN) {
       try {
         if (writeJsonExclusive(path.join(OWN_ROOT, `syncthing-marker-${today}.json`), { at: nowIso, found: list })) {
-          await sendAlert(`Ascendlore: refusing to run. A Syncthing marker was found (${list}), so a Syncthing folder seems to be rooted over the volume root or the state directory; posting state could sync or be overwritten. Nothing was posted. Fix the folder paths (the synced folder must be only ascendlore-inbox).`);
+          await sendAlert(`Lodemark: refusing to run. A Syncthing marker was found (${list}), so a Syncthing folder seems to be rooted over the volume root or the state directory; posting state could sync or be overwritten. Nothing was posted. Fix the folder paths (the synced folder must be only lodemark-inbox).`);
         }
       } catch (e) {
         throw new Error('Pick Due Clip: refusing to run, Syncthing marker(s) found: ' + list + '; the alert failed: ' + String((e && e.message) || e).slice(0, 80));
@@ -205,7 +205,7 @@ if (!DRY_RUN) {
       }
       if (todays.includes(p)) continue;
       const oldest = list.reduce((a, b) => (Date.parse(b.d.since) < Date.parse(a.d.since) ? b : a));
-      await sendAlert(`Ascendlore ${LABEL[p]}: ${LABEL[p]} has been refused for ${ESCALATE_AFTER_H}h: ${oldest.d.code}; ${list.length} clip(s) waiting. Nothing reached ${LABEL[p]}; the clips keep being retried hourly and do not use up attempts. Check the sidecar (paused, session, POSTING_ENABLED). This message repeats once a day while it lasts.`);
+      await sendAlert(`Lodemark ${LABEL[p]}: ${LABEL[p]} has been refused for ${ESCALATE_AFTER_H}h: ${oldest.d.code}; ${list.length} clip(s) waiting. Nothing reached ${LABEL[p]}; the clips keep being retried hourly and do not use up attempts. Check the sidecar (paused, session, POSTING_ENABLED). This message repeats once a day while it lasts.`);
       todays.push(p);
       writeJsonAtomic(ESCALATION_FILE, { day: today, platforms: todays });
     } catch (e) {
@@ -237,7 +237,7 @@ if (!DRY_RUN && skippedFolders.length) {
     const fresh = skippedFolders.filter((n) => !seen.includes(n));
     if (fresh.length) {
       const shown = fresh.slice(0, 10).map((n) => `"${n.replace(/[^\p{L}\p{N}_. -]/gu, '?').slice(0, 60)}"`);
-      await sendAlert(`Ascendlore: ${fresh.length} inbox folder(s) are skipped, so nothing in them is ever posted: ${shown.join(', ')}. A job folder name may only use letters, digits, _ and - (64 characters at most) and must not be a symlink.`);
+      await sendAlert(`Lodemark: ${fresh.length} inbox folder(s) are skipped, so nothing in them is ever posted: ${shown.join(', ')}. A job folder name may only use letters, digits, _ and - (64 characters at most) and must not be a symlink.`);
       writeJsonAtomic(SKIPPED_FILE, { updatedAt: nowIso, names: [...seen, ...fresh].slice(-MAX_SKIPPED_REMEMBERED) });
     }
   } catch (e) {

@@ -1,10 +1,10 @@
-# Ascendlore Social Publish
+# Lodemark Social Publish
 
-The Ascendlore channel's render step exports clips and a `manifest.csv` per job on the Mac.
+The Lodemark channel's render step exports clips and a `manifest.csv` per job on the Mac.
 Syncthing copies the export folder to the cluster. An n8n workflow picks one clip a day and posts
 it to **YouTube Shorts** (n8n's YouTube node, **unlisted for the first week**, see "YouTube visibility") and **TikTok** (the `tiktok-sidecar`,
-account `ascendlore`). Each platform posts, retries and records its own result; one failing never
-blocks the other. Design: `ai-market/ascendlore/docs/architecture.md` ("one publish run", "clip
+account `lodemark`). Each platform posts, retries and records its own result; one failing never
+blocks the other. Design: `ai-market/lodemark/docs/architecture.md` ("one publish run", "clip
 lifecycle") and `docs/decisions/001-channel-foundation.md` (decision 9). This project is the
 reelsmith workflow (`../reelsmith-social-publish`, untouched) re-shaped for two platforms; the
 scripts are copies, see "Why a copy".
@@ -32,41 +32,41 @@ it is the revenue platform and the sidecar upload can take minutes.
 - **Pick Due Clip** picks at most one clip: first a retry (below), otherwise once a day the oldest
   clip nobody has attempted. Archives finished manifests. Work per run is bounded: at most 100
   manifests, 500 rows of one and 5000 rows in all; what is left over is named in
-  `.ascendlore/state/notices.json`. **Scan fairness:** with 100 manifests or fewer all are read,
+  `.lodemark/state/notices.json`. **Scan fairness:** with 100 manifests or fewer all are read,
   oldest first. With more, manifests with unsettled clips (never read, changed since, or with a clip
-  still due, waiting or in flight when last read, kept in `.ascendlore/state/manifest-index.json`) are read
+  still due, waiting or in flight when last read, kept in `.lodemark/state/manifest-index.json`) are read
   before stuck ones (nothing postable in them), so stuck manifests cannot starve new ones.
   **It refuses to run** (the execution fails, one Telegram alert a day, nothing is posted, no slot is
-  taken) when `.stfolder`, `.stignore` or `.stversions` exists at the volume root or in `.ascendlore/`:
-  that means a Syncthing folder is rooted over the state directory. (`ascendlore-inbox/.stfolder` is
+  taken) when `.stfolder`, `.stignore` or `.stversions` exists at the volume root or in `.lodemark/`:
+  that means a Syncthing folder is rooted over the state directory. (`lodemark-inbox/.stfolder` is
   normal and fine.) A folder in the inbox that cannot be a job (a name outside letters, digits,
   `_` and `-`, over 64 characters, or a symlink) gets one Telegram notice, once per name.
 - **Slot:** `SLOTS = ['18:00']` SAST, one post a day. A run takes the slot when it is at or after
   18:00, before 21:00, the slot has no marker today, and a clip is waiting (no clip, no marker, so
-  a late clip can still use today's slot). The marker `.ascendlore/slots/<day>-0.json` is created
+  a late clip can still use today's slot). The marker `.lodemark/slots/<day>-0.json` is created
   exclusively: of two overlapping runs only one gets it. Never reorder or retime `SLOTS`; append.
 - **Dry run** (`DRY_RUN = true`, the committed default): no slot, no records, YouTube skipped (the
   API has no dry run), the sidecar is sent `dry_run=true`.
 - **Finalize** archives `manifest.csv` into `processed/` once every row is done.
 
-## State (one shared volume with reelsmith, ascendlore keeps to two folders of it)
+## State (one shared volume with reelsmith, lodemark keeps to two folders of it)
 
 n8n sees ONE volume for both channels: the Syncthing PVC `syncthing-reelsmith-pvc` at
 `/data/reelsmith-inbox`. Its root already holds reelsmith's synced folder `reelsmith-inbox/` and its
-flat `.slots/` and `.state/`. Ascendlore adds exactly two siblings and never reads or writes
+flat `.slots/` and `.state/`. Lodemark adds exactly two siblings and never reads or writes
 anything else there (a check plants reelsmith's real layout and requires it untouched):
-`ascendlore-inbox/` (the Syncthing folder, the sidecar's account inbox) and `.ascendlore/` (all
+`lodemark-inbox/` (the Syncthing folder, the sidecar's account inbox) and `.lodemark/` (all
 state). Nothing in the synced folder influences whether a clip counts as started, posted,
 exhausted or due: the synced folder supplies only the manifest and the clips.
 
 | What | Where (under `/data/reelsmith-inbox`) |
 | --- | --- |
-| Inbox (Syncthing folder; the sidecar's account inbox) | `ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
-| Slot markers | `.ascendlore/slots/<day>-<i>.json` |
-| Per clip, per platform | `.ascendlore/state/clips/<job>/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json`, `.deferred.json` |
-| YouTube posted ledger | `.ascendlore/state/youtube-posted/<sha256>.json` (clip_key, video id) |
-| Result rows | `.ascendlore/state/results/<job>.log.csv` (same columns as reelsmith) |
-| Notices, reported folders | `.ascendlore/state/notices.json`, `.ascendlore/state/skipped-folders.json` |
+| Inbox (Syncthing folder; the sidecar's account inbox) | `lodemark-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
+| Slot markers | `.lodemark/slots/<day>-<i>.json` |
+| Per clip, per platform | `.lodemark/state/clips/<job>/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json`, `.deferred.json` |
+| YouTube posted ledger | `.lodemark/state/youtube-posted/<sha256>.json` (clip_key, video id) |
+| Result rows | `.lodemark/state/results/<job>.log.csv` (same columns as reelsmith) |
+| Notices, reported folders | `.lodemark/state/notices.json`, `.lodemark/state/skipped-folders.json` |
 
 `<platform>` is `youtube` or `tiktok`. An **attempt** record is written (O_EXCL) before the upload
 and rewritten with the outcome after it; the **posted** record is written after the platform
@@ -100,7 +100,7 @@ platforms are `posted`, `abandoned` or `exhausted`.
     sidecar's daily cap stays the hard limit.
   - **Failed** (counts): 502 `publish_rejected`.
   - **Failed for good**: 400, 413, 422. A 422 `unknown_account` alerts that the sidecar does not know
-    the account `ascendlore` (add it to `accounts.yaml`).
+    the account `lodemark` (add it to `accounts.yaml`).
   - **Posted**: 200 `posted`, and 409 `duplicate` (the sidecar ledger already has it).
   - **Ambiguous**: everything else (timeout, connection reset, 409 `ambiguous`, 500, 504, any status
     not listed).
@@ -115,7 +115,7 @@ One Telegram alert says so, with the three ways to resolve it by hand. Check the
 then in the n8n worker pod (`<job>` and `<clip>` are in the alert):
 
 ```bash
-C='/data/reelsmith-inbox/.ascendlore/state/clips/<job>'
+C='/data/reelsmith-inbox/.lodemark/state/clips/<job>'
 # it IS live: record it as posted
 printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.posted.json"
 # it is NOT live and may be retried: delete that attempt's record
@@ -125,16 +125,16 @@ printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.abandoned.json"
 ```
 
 For TikTok resolve the sidecar ledger first, in `tiktok-sidecar`:
-`make ledger-resolve ACCOUNT=ascendlore KEY='<job>/<clip>' OUTCOME=posted` (or `not_posted`).
+`make ledger-resolve ACCOUNT=lodemark KEY='<job>/<clip>' OUTCOME=posted` (or `not_posted`).
 
-**The YouTube ledger** (`.ascendlore/state/youtube-posted/<sha256>.json`) is reserved with an exclusive
+**The YouTube ledger** (`.lodemark/state/youtube-posted/<sha256>.json`) is reserved with an exclusive
 create BEFORE the upload (`{"state":"uploading",...}`) and finalised to `posted` with the video id
 after it. A reservation nobody finalised (a crashed or timed-out upload) is **ambiguous, never
 free**: the same bytes under any name are not uploaded (`sha_reserved`) until you resolve it. A
 definite failure releases the reservation. The alert names the exact ledger file. To resolve:
 
 ```bash
-L='/data/reelsmith-inbox/.ascendlore/state/youtube-posted/<sha256>.json'   # the path is in the alert
+L='/data/reelsmith-inbox/.lodemark/state/youtube-posted/<sha256>.json'   # the path is in the alert
 # it IS live: the posted record above AND the ledger entry, so the bytes are recorded too
 printf '{"state":"posted","videoId":"<the 11-character video id>"}\n' > "$L"
 # it is NOT live and may be retried: delete the attempt record above AND the ledger entry
@@ -152,9 +152,9 @@ Files are never checked and then opened by path. Every read and write opens the 
 hanging the open) and checks the open descriptor: manifests, state records and the clip are read
 through it, the results log is appended through it (`O_APPEND|O_CREAT|O_NOFOLLOW`, then `fstat`),
 new files are created with `O_EXCL|O_NOFOLLOW`. Directories the code creates or uses must have a
-parent that resolves (realpath) inside the ascendlore folder it belongs to (`.ascendlore` for state,
-`ascendlore-inbox` for `processed/`): being inside the PVC root is not enough, it is reelsmith's too. The YouTube clip read also requires
-the job folder's realpath to be inside `ascendlore-inbox` (a clip under `reelsmith-inbox`, on the same
+parent that resolves (realpath) inside the lodemark folder it belongs to (`.lodemark` for state,
+`lodemark-inbox` for `processed/`): being inside the PVC root is not enough, it is reelsmith's too. The YouTube clip read also requires
+the job folder's realpath to be inside `lodemark-inbox` (a clip under `reelsmith-inbox`, on the same
 volume, is refused), on Linux the descriptor's own real path
 (`/proc/self/fd/<fd>`) to be under the real inbox (skipped where `/proc` is absent, e.g. a Mac), and
 the descriptor's size (fstat, before any byte is allocated or read) to equal what Pick Due Clip saw
@@ -191,10 +191,10 @@ written; the account is expected to run with `provenance_mode: off`). The rest a
 ## Checks (plain node, no dependencies)
 
 ```bash
-cd projects/ascendlore-social-publish/scripts
+cd projects/lodemark-social-publish/scripts
 node publish-logic.check.js   # 42 checks; exit 0 on pass
 node mutation-check.js        # breaks the logic 98 ways in memory; each must turn a check red
-node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
+node build-workflow.js        # regenerate workflow/lodemark-social-publish.json (the check fails on drift)
 ```
 
 The checks run the Code nodes as n8n runs them (async body, `this.helpers`, `$input`, `$(...)`,
@@ -214,7 +214,7 @@ placeholder, settings, drift, repo disclosure sweep).
 
 The reelsmith project must stay byte-identical, and parameterising its `build-workflow.js`
 would edit it. Its Code nodes also differ in substance (YouTube-chapters provenance rule, grouped
-inbox, three slots, a single TikTok outcome, `Only me` handling), so the ascendlore nodes are new
+inbox, three slots, a single TikTok outcome, `Only me` handling), so the lodemark nodes are new
 code that shares only small pieces (CSV reader, caption rule, name rules), kept in
 `scripts/common.jsCode.js` and inlined into each node by `build-workflow.js`.
 `scripts/deploy-workflow.sh` is a copy of reelsmith's with the workflow name and file changed, plus a
@@ -226,10 +226,10 @@ the placeholder. Its selfcheck was not ported.
 
 | Name | What | Where |
 | --- | --- | --- |
-| `Ascendlore YouTube OAuth2` | n8n credential, type **YouTube OAuth2 API** (`youTubeOAuth2Api`): Google Cloud OAuth client ID + secret, signed in as the Ascendlore channel; consent screen "In production" | n8n editor, attach to the **YouTube Upload** node (the JSON carries only the placeholder id `REPLACE_ASCENDLORE_YOUTUBE_OAUTH2`) |
-| `secret/n8n/live/ascendlore-youtube` (`client_id`, `client_secret`) | optional record of the same client in Vault; n8n does not read it (reelsmith's `reelsmith-youtube` ExternalSecret is likewise unused), so no ExternalSecret is added | Vault |
+| `Lodemark YouTube OAuth2` | n8n credential, type **YouTube OAuth2 API** (`youTubeOAuth2Api`): Google Cloud OAuth client ID + secret, signed in as the Lodemark channel; consent screen "In production" | n8n editor, attach to the **YouTube Upload** node (the JSON carries only the placeholder id `REPLACE_LODEMARK_YOUTUBE_OAUTH2`) |
+| `secret/n8n/live/lodemark-youtube` (`client_id`, `client_secret`) | optional record of the same client in Vault; n8n does not read it (reelsmith's `reelsmith-youtube` ExternalSecret is likewise unused), so no ExternalSecret is added | Vault |
 | `reelsmith-telegram` (`bot_token`, `chat_id`) | **reused, nothing to create**: already projected as `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (helm `values-live.yaml` `extraEnv`) | existing |
-| TikTok cookie for account `ascendlore` | `make refresh-cookies ACCOUNT=ascendlore` in `tiktok-sidecar`, plus its `accounts.yaml` entry (sidecar work, not here) | k8s Secret |
+| TikTok cookie for account `lodemark` | `make refresh-cookies ACCOUNT=lodemark` in `tiktok-sidecar`, plus its `accounts.yaml` entry (sidecar work, not here) | k8s Secret |
 | n8n API key | only for `scripts/deploy-workflow.sh`, read from stdin or a 0600 file | owner |
 
 ## YouTube visibility (hidden first week)
@@ -249,28 +249,28 @@ The unlisted notice stops with it (a public upload is silent on success, as TikT
 
 1. **No PVC and no n8n mount to add.** n8n already mounts the Syncthing PVC root at
    `/data/reelsmith-inbox` (`helm/n8n-application/values-live.yaml`, `extraVolumes` /
-   `extraVolumeMounts`, both pods), and ascendlore uses that mount: no `values-live.yaml` change.
-2. **Mac side.** `~/SyncthingShares/ascendlore-inbox` as a Send Only folder, with a `.stignore` of
+   `extraVolumeMounts`, both pods), and lodemark uses that mount: no `values-live.yaml` change.
+2. **Mac side.** `~/SyncthingShares/lodemark-inbox` as a Send Only folder, with a `.stignore` of
    `*.tmp`, `.DS_Store`, `processed/`.
-3. **Cluster Syncthing.** The folder `ascendlore-inbox` as Receive Only, on the existing volume at
-   `/var/syncthing/ascendlore-inbox` (the Syncthing pod's `/var/syncthing` is the PVC root, which is
-   `/data/reelsmith-inbox` for n8n: `ascendlore-inbox/` is a sibling of `reelsmith-inbox/`).
+3. **Cluster Syncthing.** The folder `lodemark-inbox` as Receive Only, on the existing volume at
+   `/var/syncthing/lodemark-inbox` (the Syncthing pod's `/var/syncthing` is the PVC root, which is
+   `/data/reelsmith-inbox` for n8n: `lodemark-inbox/` is a sibling of `reelsmith-inbox/`).
    Never click "Revert Local Changes" there.
 4. **Cluster-side `.stignore`** for that folder. Defence in depth only: posting state no longer
-   depends on it (state is under `.ascendlore/`, outside the synced folder, and the synced folder
+   depends on it (state is under `.lodemark/`, outside the synced folder, and the synced folder
    cannot change a clip's status), but a name that is ignored cannot be synced in from the Mac, so a
    planted `.claims` or `results.log.csv` never arrives at all:
    ```bash
    printf '%s\n' processed .claims results.log.csv \
-     | ssh homelab 'microk8s kubectl -n n8n-live exec -i deploy/syncthing -- sh -c "cat > /var/syncthing/ascendlore-inbox/.stignore"'
+     | ssh homelab 'microk8s kubectl -n n8n-live exec -i deploy/syncthing -- sh -c "cat > /var/syncthing/lodemark-inbox/.stignore"'
    ```
-   The command is from `ai-market/ascendlore/docs/runbooks/add-tiktok-account.md`; it has not been
+   The command is from `ai-market/lodemark/docs/runbooks/add-tiktok-account.md`; it has not been
    run against the live Syncthing pod [UNVERIFIED].
-5. **Sidecar.** The `ascendlore` entry in `accounts.yaml` with its inbox on the same folder,
+5. **Sidecar.** The `lodemark` entry in `accounts.yaml` with its inbox on the same folder,
    `POSTING_ENABLED` still `false` for the first dry runs.
-6. **Before the sidecar Deployment change is applied, the Syncthing folder `ascendlore-inbox` must
+6. **Before the sidecar Deployment change is applied, the Syncthing folder `lodemark-inbox` must
    already exist on the volume** (steps 2 and 3, folder accepted and the directory present at
-   `/var/syncthing/ascendlore-inbox`). The sidecar mounts it as a `subPath` of a read-only PVC volume;
+   `/var/syncthing/lodemark-inbox`). The sidecar mounts it as a `subPath` of a read-only PVC volume;
    a missing directory may leave that pod unable to start, which would take reelsmith's posting down
    with it [UNVERIFIED, from review]. Also confirm on the cluster Syncthing that `autoAcceptFolders` is
    off for the Mac device and that no folder is rooted at the volume root (`/var/syncthing`); Pick Due
@@ -279,8 +279,8 @@ The unlisted notice stops with it (a public upload is silent on success, as TikT
    `scripts/deploy-workflow.sh --workflow-id ID --dry-run`, a hand run, `--live` (refused while the
    credential is unbound). Uploads are unlisted until `YOUTUBE_PRIVACY` is flipped ("YouTube visibility"):
    the first week's YouTube clips are not public, and the sidecar's `accounts.yaml` visibility for
-   ascendlore stays hidden/private to match until the owner has checked the first 7 clips.
-8. Reelsmith's alert rules would pick up ascendlore's series once the multi-account sidecar runs:
+   lodemark stays hidden/private to match until the owner has checked the first 7 clips.
+8. Reelsmith's alert rules would pick up lodemark's series once the multi-account sidecar runs:
    `manifests/PROPOSED-reelsmith-alerts.diff` (not applied). It ships in the **same rollout** as the
    multi-account sidecar image and must be **reverted with it** (rolling the sidecar back without
    reverting the alert rules would leave rules selecting an `account` label the old image does not emit).
@@ -313,20 +313,20 @@ Marked so on purpose; none was confirmed against the live system or the n8n 2.39
   checks, never against a real descriptor on the runner image.
 - YouTube failure classification is a regex on the error message (connection refused / DNS, 401,
   403, quota are definite; timeout / reset and everything unrecognised are ambiguous).
-- The sidecar side, read from the unmerged `tiktok-sidecar-multiacct` worktree only: `account=ascendlore`
+- The sidecar side, read from the unmerged `tiktok-sidecar-multiacct` worktree only: `account=lodemark`
   accepted, clip read at `<account inbox>/<job>/<file>`, `provenance_mode: off`, answer codes
   (`paused` with an ISO `paused_until`, `unknown_account` 422, `posting_disabled` as a 200 dry run
   for a live request). Whether the deployed sidecar says the same is unknown.
 - Whether `saveDataErrorExecution: none` would hide failures from the watchdog (so it stays `all`).
 - The architecture doc and `runbooks/add-tiktok-account.md` name per-account `.slots/<account>/` and
   `.state/<account>/` (and a `/data/<account>-inbox` mount); this project keeps everything under
-  `.ascendlore/` on reelsmith's volume instead, so those two docs disagree with the code.
+  `.lodemark/` on reelsmith's volume instead, so those two docs disagree with the code.
 - The refresh-token rule for an OAuth consent screen in "Testing" (carried from the ADR).
 
 ## Decisions made here (not in the design docs)
 
-- Ascendlore shares reelsmith's volume (the sidecar's account inbox is the subPath `ascendlore-inbox` of
-  the same PVC) and keeps all of its state under one folder, `.ascendlore/`, that cannot collide with
+- Lodemark shares reelsmith's volume (the sidecar's account inbox is the subPath `lodemark-inbox` of
+  the same PVC) and keeps all of its state under one folder, `.lodemark/`, that cannot collide with
   reelsmith's flat `.slots/`, `.state/` and result logs.
 - Slot 18:00 SAST; cron and retry window 12:00-20:45.
 - Retries are not slot-bound and wait 60 minutes; a failure does not release the slot (the

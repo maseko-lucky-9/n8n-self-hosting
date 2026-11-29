@@ -15,5 +15,5 @@ if (item.dryRun !== true) {
     errors.push('Finalize archive: ' + String((e && e.message) || e).slice(0, 160));
   }
 }
-if (errors.length) throw new Error('Ascendlore publish: ' + errors.join('; '));
+if (errors.length) throw new Error('Lodemark publish: ' + errors.join('; '));
 return [{ json: { clip_key: item.clip_key, dryRun: item.dryRun === true, retry: item.retry === true, results: item.results, archived_to: archivedTo } }];
