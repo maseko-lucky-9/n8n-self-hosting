@@ -1,7 +1,7 @@
 {
-  "name": "ascendlore-social-publish-scripts",
+  "name": "lodemark-social-publish-scripts",
   "private": true,
-  "description": "Build script and checks for the Ascendlore Social Publish n8n workflow. No dependencies.",
+  "description": "Build script and checks for the Lodemark Social Publish n8n workflow. No dependencies.",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=20"

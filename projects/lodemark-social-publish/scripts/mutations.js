@@ -1,6 +1,6 @@
 'use strict';
 // One source edit per mutation, applied in memory by check-harness.js when
-// ASCENDLORE_MUTATE=<id> is set. mutation-check.js runs publish-logic.check.js under each and
+// LODEMARK_MUTATE=<id> is set. mutation-check.js runs publish-logic.check.js under each and
 // requires it to go red in the named check(s): a check that stays green on broken logic is a
 // defect. `from` must occur exactly once in `file` (the harness refuses otherwise).
 // `catches` are prefixes of check names in publish-logic.check.js.
@@ -121,7 +121,7 @@ module.exports = [
   { id: 'tiktok-transport-timeout-mapping-removed', catches: [MAYBE], edits: [drop(REC_TT, "if (code === 'ECONNABORTED' || /timeout of \\d+ms exceeded/i.test(message)) return { kind: 'ambiguous', code: 'timeout' };")] },
   { id: 'posting-disabled-left-without-outcome', catches: [DEFER], edits: [{ file: REC_TT, from: "const settled = outcome.kind === 'dry_run' ? { kind: 'deferred', code: outcome.code } : outcome;", to: 'const settled = outcome;' }] },
   { id: 'unknown-account-text-dropped', catches: [NEVER], edits: [{ file: COMMON, from: "if (code === 'unknown_account') {", to: 'if (false) {' }] },
-  { id: 'ledger-resolve-account-dropped', catches: [MAYBE], edits: [{ file: COMMON, from: 'make ledger-resolve ACCOUNT=ascendlore KEY=', to: 'make ledger-resolve KEY=' }] },
+  { id: 'ledger-resolve-account-dropped', catches: [MAYBE], edits: [{ file: COMMON, from: 'make ledger-resolve ACCOUNT=lodemark KEY=', to: 'make ledger-resolve KEY=' }] },
   { id: 'tiktok-attempt-claim-removed', catches: [TTCLAIM], edits: [{ file: 'prepare-tiktok.jsCode.js', from: "item.dryRun !== true && !claimAttempt('tiktok', item, item.tiktok.attempt)", to: 'false' }] },
   { id: 'last-call-later', catches: [WINDOW], edits: [{ file: PICK, from: "const LAST_CALL = '21:00';", to: "const LAST_CALL = '23:59';" }] },
   { id: 'last-call-earlier', catches: [WINDOW], edits: [{ file: PICK, from: "const LAST_CALL = '21:00';", to: "const LAST_CALL = '20:00';" }] },
@@ -151,7 +151,7 @@ module.exports = [
   { id: 'deferral-records-pile-up', catches: [DEFER], edits: [{ file: COMMON, from: "  if (outcome.kind === 'deferred') pruneOlderDeferrals(job, pick.filename, platform, attempt);", to: '' }] },
   { id: 'ceiling-after-1h', catches: [CEIL], edits: [{ file: COMMON, from: 'const ESCALATE_AFTER_H = 48;', to: 'const ESCALATE_AFTER_H = 1;' }] },
   { id: 'ceiling-alert-every-run', catches: [CEIL], edits: [{ file: PICK, from: 'if (todays.includes(p)) continue;', to: '' }] },
-  { id: 'ceiling-alert-never', catches: [CEIL], edits: [{ file: PICK, from: "await sendAlert(`Ascendlore ${LABEL[p]}: ${LABEL[p]} has been refused for", to: "await Promise.resolve(`Ascendlore ${LABEL[p]}: ${LABEL[p]} has been refused for" }] },
+  { id: 'ceiling-alert-never', catches: [CEIL], edits: [{ file: PICK, from: "await sendAlert(`Lodemark ${LABEL[p]}: ${LABEL[p]} has been refused for", to: "await Promise.resolve(`Lodemark ${LABEL[p]}: ${LABEL[p]} has been refused for" }] },
   { id: 'ceiling-needs-you-unmarked', catches: [CEIL], edits: [drop(PICK, 'writeJsonAtomic(d.file, { ...d.data, needsYou: true, needsYouAt: nowIso });')] },
   { id: 'ceiling-streak-start-lost', catches: [CEIL], edits: [{ file: COMMON, from: 'since: streak ? streak.since : nowIso,', to: 'since: nowIso,' }] },
   { id: 'deferred-clips-newest-first', catches: [ONE], edits: [{ file: PICK, from: 'return x === y ? 0 : (x < y ? -1 : 1); });', to: 'return x === y ? 0 : (x < y ? 1 : -1); });' }] },
@@ -163,9 +163,9 @@ module.exports = [
   { id: 'manual-ledger-json-ignored', catches: [MANUAL], edits: [{ file: PREP_YT, from: "if (seen && (seen.state === 'posted' ||", to: "if (seen && (false ||" }] },
   { id: 'syncthing-marker-ignored', catches: [SYNCM], edits: [{ file: PICK, from: 'if (found.length) {', to: 'if (false) {' }] },
   { id: 'syncthing-marker-alert-every-run', catches: [SYNCM], edits: [{ file: PICK, from: "if (writeJsonExclusive(path.join(OWN_ROOT, `syncthing-marker-${today}.json`), { at: nowIso, found: list })) {", to: 'if (true) {' }] },
-  { id: 'syncthing-marker-in-volume-root-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[OWN_ROOT, '.ascendlore']]" }] },
-  { id: 'syncthing-marker-in-state-dir-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[DATA_ROOT, 'the volume root']]" }] },
-  { id: 'syncthing-marker-of-the-inbox-refused', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore'], [INBOX, 'the inbox']]" }] },
+  { id: 'syncthing-marker-in-volume-root-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.lodemark']]", to: "[[OWN_ROOT, '.lodemark']]" }] },
+  { id: 'syncthing-marker-in-state-dir-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.lodemark']]", to: "[[DATA_ROOT, 'the volume root']]" }] },
+  { id: 'syncthing-marker-of-the-inbox-refused', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.lodemark']]", to: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.lodemark'], [INBOX, 'the inbox']]" }] },
   { id: 'scan-oldest-first-only', catches: [FAIR], edits: [{ file: PICK, from: '(rankOf(a) - rankOf(b)) || byAge(a, b)', to: 'byAge(a, b)' }] },
   { id: 'scan-unsettled-ranked-last', catches: [FAIR], edits: [{ file: PICK, from: 'e.unsettled ? 1 : 2;', to: 'e.unsettled ? 2 : 1;' }] },
   { id: 'scan-index-not-written', catches: [FAIR], edits: [{ file: PICK, from: 'if (JSON.stringify(next) !== JSON.stringify(indexJobs)) writeJsonAtomic(', to: 'if (false) writeJsonAtomic(' }] },

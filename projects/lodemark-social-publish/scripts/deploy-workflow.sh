@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Deploy workflow/ascendlore-social-publish.json to the live n8n through its public API,
+# Deploy workflow/lodemark-social-publish.json to the live n8n through its public API,
 # or roll it back. Run from the Mac; nothing here is run by CI.
 #
-# Usage (create the workflow first: import workflow/ascendlore-social-publish.json in the n8n editor,
+# Usage (create the workflow first: import workflow/lodemark-social-publish.json in the n8n editor,
 # attach the YouTube OAuth2 credential to the YouTube Upload node, note the ID in the URL):
 #   dry run  scripts/deploy-workflow.sh --workflow-id ID --dry-run
 #   simulate scripts/deploy-workflow.sh --workflow-id ID --dry-run --simulate auth_invalid
@@ -42,7 +42,7 @@
 #      after the remote port-forward reported its own bind, n8n's /healthz/readiness answered
 #      {"status":"ok"} over that socket, and the ssh process is still alive.
 #   2. GET the live workflow -> backups/<UTC stamp>-<ID>.json (0600, gitignored). Refuses unless
-#      its name is "Ascendlore Social Publish".
+#      its name is "Lodemark Social Publish".
 #   3. PUT /workflows/ID?publishIfActive=false with ONLY {name,nodes,connections,settings}; with
 #      --live, then POST /workflows/ID/publish {versionId} with the versionId the PUT returned.
 #      --deactivate: POST /workflows/ID/unpublish instead.
@@ -75,11 +75,11 @@ SSH_HOST="${N8N_SSH_HOST:-homelab-tunnel}"
 NAMESPACE="n8n-live"
 SERVICE="svc/n8n-application"
 FORWARD_PORT="${N8N_FORWARD_PORT:-15678}"
-WORKFLOW_NAME="Ascendlore Social Publish"
+WORKFLOW_NAME="Lodemark Social Publish"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-WORKFLOW_FILE="$PROJECT_DIR/workflow/ascendlore-social-publish.json"
+WORKFLOW_FILE="$PROJECT_DIR/workflow/lodemark-social-publish.json"
 BACKUP_DIR="$PROJECT_DIR/backups"
 
 usage() { sed -n '2,/^# What it does:/p' "$0" | sed '$d' >&2; exit 2; }

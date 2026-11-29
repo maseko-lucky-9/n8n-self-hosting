@@ -5,7 +5,7 @@
 // BUILT workflow's connections (so the topology is exercised too), with the YouTube upload
 // node and the sidecar HTTP node replaced by stubs.
 //
-// ASCENDLORE_MUTATE=<id> (mutation-check.js) applies one source edit from mutations.js before
+// LODEMARK_MUTATE=<id> (mutation-check.js) applies one source edit from mutations.js before
 // the nodes are built, to prove each check goes red when the logic it covers is broken.
 const fs = require('fs');
 const os = require('os');
@@ -15,10 +15,10 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const ALLOWED_BUILTINS = new Set(['fs', 'path', 'crypto']); // NODE_FUNCTION_ALLOW_BUILTIN
 const SAST = '+02:00'; // Africa/Johannesburg has no DST
 
-const MUTATION = process.env.ASCENDLORE_MUTATE
-  ? require('./mutations').find((m) => m.id === process.env.ASCENDLORE_MUTATE)
+const MUTATION = process.env.LODEMARK_MUTATE
+  ? require('./mutations').find((m) => m.id === process.env.LODEMARK_MUTATE)
   : null;
-if (process.env.ASCENDLORE_MUTATE && !MUTATION) throw new Error('unknown mutation ' + process.env.ASCENDLORE_MUTATE);
+if (process.env.LODEMARK_MUTATE && !MUTATION) throw new Error('unknown mutation ' + process.env.LODEMARK_MUTATE);
 
 // build-workflow.js itself can be mutated (workflow settings, node config): load it from the
 // edited source then, from disk otherwise.
@@ -94,14 +94,14 @@ const MANIFEST_HEADER = ['filename', 'title', 'duration_seconds', 'file_size_mb'
 
 // outer/ stands for the pod's /data and outer/reelsmith-inbox for the shared PVC root (reelsmith's
 // mount): there sit reelsmith's own synced folder reelsmith-inbox/ and flat .slots/ .state/, and
-// ascendlore's two siblings, the synced folder ascendlore-inbox/ and .ascendlore/ (its state).
+// lodemark's two siblings, the synced folder lodemark-inbox/ and .lodemark/ (its state).
 function makeRoot() {
-  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'ascendlore-check-'));
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'lodemark-check-'));
   const root = path.join(outer, 'reelsmith-inbox');
-  fs.mkdirSync(path.join(root, 'ascendlore-inbox'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'lodemark-inbox'), { recursive: true });
   return root;
 }
-const inboxOf = (root) => path.join(root, 'ascendlore-inbox');
+const inboxOf = (root) => path.join(root, 'lodemark-inbox');
 
 const csvCell = (v) => {
   const s = String(v == null ? '' : v);
@@ -136,10 +136,10 @@ function addJob(root, job, { rows, mtime } = {}) {
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch (e) { return false; } };
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const listDir = (p) => (exists(p) ? fs.readdirSync(p).sort() : []);
-const ownState = (root) => path.join(root, '.ascendlore', 'state');
+const ownState = (root) => path.join(root, '.lodemark', 'state');
 const claimsOf = (root, job) => listDir(path.join(ownState(root), 'clips', job)).filter((n) => !n.startsWith('.tmp-'));
 const stateFile = (root, job, name) => path.join(ownState(root), 'clips', job, name);
-const slotsOf = (root) => listDir(path.join(root, '.ascendlore', 'slots'));
+const slotsOf = (root) => listDir(path.join(root, '.lodemark', 'slots'));
 
 // Every file under a directory with its content, for "untouched" comparisons.
 function snapshot(dir) {

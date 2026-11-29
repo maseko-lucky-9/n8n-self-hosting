@@ -10,7 +10,7 @@ const mutations = require('./mutations');
 
 const CHECK = path.join(__dirname, 'publish-logic.check.js');
 const run = (id) => spawnSync(process.execPath, [CHECK], {
-  encoding: 'utf8', env: { ...process.env, ...(id ? { ASCENDLORE_MUTATE: id } : {}) },
+  encoding: 'utf8', env: { ...process.env, ...(id ? { LODEMARK_MUTATE: id } : {}) },
 });
 
 let bad = 0;

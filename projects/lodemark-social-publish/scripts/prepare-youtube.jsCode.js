@@ -45,7 +45,7 @@ const clean = (s) => stripLinks(String(s == null ? '' : s).replace(/[<>]/g, ''))
 const YT_SOURCE_RE = /^https:\/\/(?:(?:www|m)\.)?youtube\.com(?:[/?#][^\s<>]*)?$|^https:\/\/youtu\.be(?:[/?#][^\s<>]*)?$/i;
 const sourceUrlOk = (it) => !it.source_url || YT_SOURCE_RE.test(it.source_url);
 function youtubeText(it) {
-  const title = Array.from(clean(it.title).replace(/\s+/g, ' ')).slice(0, YT_TITLE_MAX).join('').trim() || 'Ascendlore';
+  const title = Array.from(clean(it.title).replace(/\s+/g, ' ')).slice(0, YT_TITLE_MAX).join('').trim() || 'Lodemark';
   const credit = it.source_url ? `Source: ${it.source_url}` : '';
   const body = Array.from(clean(it.description)).slice(0, YT_DESC_MAX).join('').trim();
   return { title, description: [body, credit].filter(Boolean).join('\n\n') };

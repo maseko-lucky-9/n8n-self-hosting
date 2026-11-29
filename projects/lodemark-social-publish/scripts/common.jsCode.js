@@ -28,12 +28,12 @@ const crypto = require('crypto');
 const TZ = 'Africa/Johannesburg';
 // ONE volume is shared with reelsmith: the Syncthing PVC (syncthing-reelsmith-pvc), mounted by
 // n8n at /data/reelsmith-inbox. Its root holds reelsmith's synced folder `reelsmith-inbox/`
-// and its flat `.slots/`, `.state/`. Ascendlore adds exactly two siblings and touches nothing
-// else: the synced folder `ascendlore-inbox/` (the sidecar's account inbox) and `.ascendlore/`,
+// and its flat `.slots/`, `.state/`. Lodemark adds exactly two siblings and touches nothing
+// else: the synced folder `lodemark-inbox/` (the sidecar's account inbox) and `.lodemark/`,
 // which holds all of its state. It never reads or writes reelsmith's folders or files.
 const DATA_ROOT = '/data/reelsmith-inbox';                  // the PVC root (reelsmith's mount)
-const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');     // Syncthing folder; the sidecar's account inbox
-const OWN_ROOT = path.join(DATA_ROOT, '.ascendlore');       // all ascendlore state, outside the synced folder
+const INBOX = path.join(DATA_ROOT, 'lodemark-inbox');     // Syncthing folder; the sidecar's account inbox
+const OWN_ROOT = path.join(DATA_ROOT, '.lodemark');       // all lodemark state, outside the synced folder
 const SLOT_DIR = path.join(OWN_ROOT, 'slots');
 const STATE_DIR = path.join(OWN_ROOT, 'state');
 const CLIPS_DIR = path.join(STATE_DIR, 'clips');                // per-clip platform records
@@ -94,7 +94,7 @@ function lstatOrNull(p) {
 // is never checked and then opened by path (a check-then-use race): it is opened once with
 // O_NOFOLLOW (a symlink as the last component is refused) and every check runs on the open
 // descriptor. O_NONBLOCK keeps a planted FIFO from hanging the open. Directories: the parent
-// of one we create or use must resolve (realpath) inside the ascendlore area it belongs to
+// of one we create or use must resolve (realpath) inside the lodemark area it belongs to
 // (OWN_ROOT for state, INBOX for processed/); the PVC root is shared with reelsmith, so
 // "inside the PVC root" is NOT enough. `fs` here is node's real
 // fs module (the task runner returns it for the allowed builtin), so fs.constants is there.
@@ -493,12 +493,12 @@ function ambiguousText(platform, clipKey, filename, attempt, sha) {
   const dir = path.join(CLIPS_DIR, clipKey.split('/')[0]);
   const rec = (kind) => `${dir}/${filename}.${platform}.${kind}.json`;
   const ledger = platform === 'youtube' && SHA_RE.test(String(sha)) ? ytLedgerFile(sha) : '';
-  return `Ascendlore ${LABEL[platform]}: upload outcome unknown (attempt ${attempt}). It may be live, so n8n will NOT retry it.`
+  return `Lodemark ${LABEL[platform]}: upload outcome unknown (attempt ${attempt}). It may be live, so n8n will NOT retry it.`
     + `\nfile: ${filename}\nCheck the ${LABEL[platform]} channel by hand, then in the n8n worker pod:`
     + `\n- it is live: create ${rec('posted')}` + (ledger ? ` AND ${ledger} = {"state":"posted","videoId":"<id>"}` : '')
     + `\n- it is not live, retry: delete ${rec('attempt-' + attempt)}` + (ledger ? ` AND ${ledger}` : '')
     + `\n- give up: create ${rec('abandoned')} (leave the ledger entry: the bytes stay blocked)`
-    + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve ACCOUNT=ascendlore KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
+    + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve ACCOUNT=lodemark KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
 }
 
 // Alert for an ambiguous attempt, then stamp alertedAt so it is told once. Throws when the
@@ -618,18 +618,18 @@ async function settle(platform, pick, attempt, outcome) {
     } else if (outcome.kind === 'failed') {
       let text;
       if (code === 'unknown_account') {
-        text = `Ascendlore ${LABEL[platform]}: the sidecar does not know the account "ascendlore" (422 unknown_account). Add it to accounts.yaml in tiktok-sidecar. Nothing was uploaded and this clip will not be retried.`;
+        text = `Lodemark ${LABEL[platform]}: the sidecar does not know the account "lodemark" (422 unknown_account). Add it to accounts.yaml in tiktok-sidecar. Nothing was uploaded and this clip will not be retried.`;
       } else if (code === 'bad_source_url') {
-        text = `Ascendlore ${LABEL[platform]}: the clip was refused for ${LABEL[platform]} and will not be retried: the manifest's source_url is not an https link on youtube.com, www.youtube.com, m.youtube.com or youtu.be. Fix the link in the manifest (a new export) or leave it. The other platform is unaffected.`;
+        text = `Lodemark ${LABEL[platform]}: the clip was refused for ${LABEL[platform]} and will not be retried: the manifest's source_url is not an https link on youtube.com, www.youtube.com, m.youtube.com or youtu.be. Fix the link in the manifest (a new export) or leave it. The other platform is unaffected.`;
       } else if (state.status === 'exhausted') {
-        text = `Ascendlore ${LABEL[platform]}: failed for good after ${state.counted} attempt(s); no more retries. The other platform is unaffected.`;
+        text = `Lodemark ${LABEL[platform]}: failed for good after ${state.counted} attempt(s); no more retries. The other platform is unaffected.`;
       } else {
-        text = `Ascendlore ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
+        text = `Lodemark ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
       }
       await sendAlert(text + line);
       summary.alerted = true;
     } else if (outcome.kind === 'deferred' && !(streak && streak.alertedAt)) {
-      await sendAlert(`Ascendlore ${LABEL[platform]}: not taken (nothing reached ${LABEL[platform]}). That is not counted as an attempt; it is retried hourly${outcome.until ? ', not before ' + outcome.until : ''}. No more messages about this clip until it posts or fails (a streak over ${ESCALATE_AFTER_H} h is escalated once a day).${line}`);
+      await sendAlert(`Lodemark ${LABEL[platform]}: not taken (nothing reached ${LABEL[platform]}). That is not counted as an attempt; it is retried hourly${outcome.until ? ', not before ' + outcome.until : ''}. No more messages about this clip until it posts or fails (a streak over ${ESCALATE_AFTER_H} h is escalated once a day).${line}`);
       writeJsonAtomic(attemptFile, { ...decided, alertedAt: nowIso });
       summary.alerted = true;
     }
