@@ -258,7 +258,7 @@ expect_rc 0; expect_sends 1; expect_msg "n8n database query failed"
 
 # (b) cookie expired: 09:45 run only.
 run cookie_401_09 FAKE_HOUR=09 STUB_SESSION=401
-expect_rc 0; expect_sends 1; expect_msg "cookie expired - run make refresh-cookies"; expect_clean_message
+expect_rc 0; expect_sends 1; expect_msg "cookie expired - run make refresh-cookies with ACCOUNT reelsmith"; expect_clean_message
 run cookie_401_15 STUB_SESSION=401
 expect_rc 0; expect_sends 0; expect_count sidecar.count 0
 
@@ -269,7 +269,7 @@ expect_rc 0; expect_sends 1; expect_msg_is "Reelsmith watchdog: daily: sidecar d
 run session_502_09 FAKE_HOUR=09 STUB_SESSION=502
 expect_rc 0; expect_sends 1; expect_msg "sidecar cannot reach TikTok (session check HTTP 502)"; expect_no_msg "sidecar down"; expect_no_msg "cookie"
 run no_cookie_503_09 FAKE_HOUR=09 STUB_SESSION=503
-expect_rc 0; expect_sends 1; expect_msg "no cookie on the sidecar - run make refresh-cookies (session check HTTP 503)"
+expect_rc 0; expect_sends 1; expect_msg "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)"
 expect_no_msg "sidecar down"; expect_no_msg "cookie expired"
 run session_404_09 FAKE_HOUR=09 STUB_SESSION=404
 expect_rc 0; expect_sends 1; expect_msg "sidecar session check failed (HTTP 404)"; expect_no_msg "sidecar down"
@@ -287,7 +287,7 @@ expect_rc 0; expect_sends 0; expect_out "ok: no alert"
 ALL_BAD=(STUB_PSQL_OUT='1|77' STUB_SESSION=401)
 run digest_combined_09 FAKE_HOUR=09 "${ALL_BAD[@]}"
 expect_rc 0; expect_sends 1; expect_clean_message
-expect_msg_is "Reelsmith watchdog: 1 failed execution(s) of workflow SKLkX5qUDYLlWTxo in the last 13h, latest id 77; daily: cookie expired - run make refresh-cookies"
+expect_msg_is "Reelsmith watchdog: 1 failed execution(s) of workflow SKLkX5qUDYLlWTxo in the last 13h, latest id 77; daily: cookie expired - run make refresh-cookies with ACCOUNT reelsmith"
 # ... and the other runs report only the failed execution, never the sidecar.
 for h in 12 15 18 21; do
   run "digest_skipped_$h" FAKE_HOUR=$h "${ALL_BAD[@]}"

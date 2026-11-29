@@ -88,7 +88,7 @@ const TABLE = [
   ['200 posted', sidecar(200, 'posted'), { kept: true, kind: 'posted', claim: 'posted', slot: true, alert: /^Reelsmith: uploaded as Only me\. Set it to Everyone in TikTok Studio[\s\S]*file: /, row: 'posted' }],
   ['409 duplicate', sidecar(409, 'duplicate'), { kind: 'posted_elsewhere', claim: 'posted_elsewhere', slot: false, alert: null, row: 'posted_elsewhere' }],
   ['409 ambiguous', sidecar(409, 'ambiguous'), { kind: 'needs_you', claim: 'needs_you', slot: false, alert: /^Reelsmith: a clip is blocked by an earlier upload that may have posted[\s\S]*code: ambiguous/, row: 'needs_you' }],
-  ['401 auth_invalid', sidecar(401, 'auth_invalid'), { kept: true, kind: 'auth_invalid', claim: null, slot: false, alert: /^🔑[\s\S]*make refresh-cookies[\s\S]*code: auth_invalid/, row: 'auth_invalid' }],
+  ['401 auth_invalid', sidecar(401, 'auth_invalid'), { kept: true, kind: 'auth_invalid', claim: null, slot: false, alert: /^🔑[\s\S]*make refresh-cookies ACCOUNT=reelsmith[\s\S]*code: auth_invalid/, row: 'auth_invalid' }],
   ['400 bad_input', sidecar(400, 'bad_input'), { kept: true, kind: 'needs_you', claim: 'needs_you', slot: false, alert: /^Reelsmith: a clip was refused \(not posted[\s\S]*code: bad_input/, row: 'needs_you' }],
   ['413 too_large', sidecar(413, 'too_large'), { kept: true, kind: 'needs_you', claim: 'needs_you', slot: false, alert: /^Reelsmith: a clip was refused \(not posted[\s\S]*code: too_large/, row: 'needs_you' }],
   // The sidecar's provenance check refused it BEFORE any upload: set aside like a 400, never "unknown".
@@ -234,7 +234,7 @@ s.check('default: a gated message never needs Telegram: a failing or unconfigure
 // The two owner gates (decision 2026-10-31) keep the live workflow's cadence and wording
 // (git 178b7dd, n8n versionId daf5bb84, read from n8n on 2026-10-31): RETRY_ALERT_AFTER 3,
 // AUTH_ALERT_AFTER 1, REALERT_EVERY 12, and these exact texts.
-const LIVE_SESSION_TEXT = (n, code = 'auth_invalid') => `🔑 Reelsmith: TikTok session invalid (${n} in a row). Run \`make refresh-cookies\` in tiktok-sidecar; clips wait and retry every 15 min.`
+const LIVE_SESSION_TEXT = (n, code = 'auth_invalid') => `🔑 Reelsmith: TikTok session invalid (${n} in a row). Run \`make refresh-cookies ACCOUNT=reelsmith\` in tiktok-sidecar; clips wait and retry every 15 min.`
   + `\ncode: ${code}\nerror_id: err-123\nfile: 01_clip.mp4`;
 const LIVE_SIDECAR_DOWN_TEXT = (n, code) => `Reelsmith: sidecar unavailable ${n} times in a row; clips are waiting.\ncode: ${code}\nerror_id: err-123\nfile: 01_clip.mp4`;
 // Runs `response` n times in a row on one clip (each run re-claims it); returns the counts at which a message went out.
@@ -390,12 +390,12 @@ s.check('needs_you / ambiguous alerts carry the exact claim-release command', as
   const amb = (await log(root, pick, sidecar(504, 'timeout'))).sent[0].body.text;
   assert.ok(amb.endsWith('\n' + cmd), amb);
   for (const outcome of ['posted', 'not_posted']) {
-    assert.ok(amb.includes(`\nmake ledger-resolve KEY='jobA/01_clip.mp4' OUTCOME=${outcome}\n`), outcome);
+    assert.ok(amb.includes(`\nmake ledger-resolve ACCOUNT=reelsmith KEY='jobA/01_clip.mp4' OUTCOME=${outcome}\n`), outcome);
   }
   assert.equal(/OUTCOME=posted\|/.test(amb), false, 'a | in a command line pipes make into nothing');
   assert.match(amb, /refused with "no ledger rows" or "it is free", the upload never reached TikTok: go to 2\./);
   const blocked = (await log(root, pick, sidecar(409, 'ambiguous'))).sent[0].body.text;
-  assert.ok(blocked.includes("make ledger-resolve KEY='jobA/01_clip.mp4' OUTCOME=not_posted") && blocked.endsWith(cmd));
+  assert.ok(blocked.includes("make ledger-resolve ACCOUNT=reelsmith KEY='jobA/01_clip.mp4' OUTCOME=not_posted") && blocked.endsWith(cmd));
   const bad = (await log(root, pick, sidecar(400, 'bad_input'))).sent[0].body.text;
   assert.ok(bad.includes('Fix the clip') && !bad.includes('ledger-resolve') && bad.endsWith(cmd));
 });
@@ -630,7 +630,7 @@ s.check('auth_invalid: clip and slot released; alert on the 1st in a row, then e
     assert.equal(h.exists(pick.slotMarker), false, 'slot burned');
     if (sent.length) {
       alertsAt.push(i);
-      assert.match(sent[0].body.text, /^🔑 [\s\S]*make refresh-cookies/);
+      assert.match(sent[0].body.text, /^🔑 [\s\S]*make refresh-cookies ACCOUNT=reelsmith/);
       assert.equal(/delete|claim/i.test(sent[0].body.text), false, 'asks for a manual claim deletion');
     }
   }
@@ -1033,7 +1033,7 @@ s.check('grouped job: the claim-release command names the grouped folder, quoted
   const rm = `ssh homelab 'microk8s kubectl -n n8n-live exec deploy/n8n-application-worker -- rm "${h.inboxOf(root)}/YouTube Videos/jobG/.claims/${name}.json"'`;
   const amb = (await log(root, pick, sidecar(504, 'timeout'))).sent[0].body.text;
   assert.ok(amb.endsWith('\n' + rm), amb);
-  assert.ok(amb.includes(`make ledger-resolve KEY='jobG/${name}' OUTCOME=posted\n`), 'ledger key is the bare <job>/<file>');
+  assert.ok(amb.includes(`make ledger-resolve ACCOUNT=reelsmith KEY='jobG/${name}' OUTCOME=posted\n`), 'ledger key is the bare <job>/<file>');
   assert.equal(amb.includes("KEY='YouTube Videos"), false, 'the group leaked into the ledger key');
   const bad = (await log(root, pick, sidecar(400, 'bad_input'))).sent[0].body.text;
   assert.ok(bad.endsWith('\n' + rm), bad);

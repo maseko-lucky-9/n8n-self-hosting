@@ -16,7 +16,8 @@
 #     09:45 run looks back 13h (to 20:45, the last dispatcher tick), overlapping
 #     the 21:45 run's window, so nothing from the previous evening is missed.
 #  b. GET /healthz/session, on the 09:45 run only (so at most once a day):
-#     401 => "cookie expired - run make refresh-cookies"; 503 => no cookie on the
+#     401 => "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" (clean() strips "=",
+#     so the hint is spelled out; the full command is ACCOUNT=reelsmith); 503 => no cookie on the
 #     sidecar; 502 => "sidecar cannot reach TikTok"; no answer (refused, timeout)
 #     => "sidecar down"; any other status => "sidecar session check failed".
 # Dropped on 2026-10-28 (ADR-0002 amendment; the desk owns them): the "no executions
@@ -191,9 +192,9 @@ spec:
                     fetch "$SIDECAR_URL/healthz/session?account=$ACCOUNT"
                     case $STATUS in
                       200) ;;
-                      401) add_day "cookie expired - run make refresh-cookies" ;;
+                      401) add_day "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
                       502) add_day "sidecar cannot reach TikTok (session check HTTP 502)" ;;
-                      503) add_day "no cookie on the sidecar - run make refresh-cookies (session check HTTP 503)" ;;
+                      503) add_day "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
                       000) add_day "sidecar down (session check HTTP 000)" ;;
                       *) add_day "sidecar session check failed (HTTP $STATUS)" ;;
                     esac

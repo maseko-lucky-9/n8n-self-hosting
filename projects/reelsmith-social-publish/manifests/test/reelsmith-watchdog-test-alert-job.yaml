@@ -143,9 +143,9 @@ spec:
                 fetch "$SIDECAR_URL/healthz/session?account=$ACCOUNT"
                 case $STATUS in
                   200) ;;
-                  401) add_day "cookie expired - run make refresh-cookies" ;;
+                  401) add_day "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
                   502) add_day "sidecar cannot reach TikTok (session check HTTP 502)" ;;
-                  503) add_day "no cookie on the sidecar - run make refresh-cookies (session check HTTP 503)" ;;
+                  503) add_day "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
                   000) add_day "sidecar down (session check HTTP 000)" ;;
                   *) add_day "sidecar session check failed (HTTP $STATUS)" ;;
                 esac
