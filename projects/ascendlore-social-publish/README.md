@@ -31,8 +31,15 @@ it is the revenue platform and the sidecar upload can take minutes.
 
 - **Pick Due Clip** picks at most one clip: first a retry (below), otherwise once a day the oldest
   clip nobody has attempted. Archives finished manifests. Work per run is bounded: at most 100
-  manifests (oldest first), 500 rows of one and 5000 rows in all; what is left over is named in
-  `.ascendlore/state/notices.json`. A folder in the inbox that cannot be a job (a name outside letters, digits,
+  manifests, 500 rows of one and 5000 rows in all; what is left over is named in
+  `.ascendlore/state/notices.json`. **Scan fairness:** with 100 manifests or fewer all are read,
+  oldest first. With more, manifests with unsettled clips (never read, changed since, or with a clip
+  still due, waiting or in flight when last read, kept in `.ascendlore/state/manifest-index.json`) are read
+  before stuck ones (nothing postable in them), so stuck manifests cannot starve new ones.
+  **It refuses to run** (the execution fails, one Telegram alert a day, nothing is posted, no slot is
+  taken) when `.stfolder`, `.stignore` or `.stversions` exists at the volume root or in `.ascendlore/`:
+  that means a Syncthing folder is rooted over the state directory. (`ascendlore-inbox/.stfolder` is
+  normal and fine.) A folder in the inbox that cannot be a job (a name outside letters, digits,
   `_` and `-`, over 64 characters, or a symlink) gets one Telegram notice, once per name.
 - **Slot:** `SLOTS = ['18:00']` SAST, one post a day. A run takes the slot when it is at or after
   18:00, before 21:00, the slot has no marker today, and a clip is waiting (no clip, no marker, so
@@ -81,7 +88,16 @@ platforms are `posted`, `abandoned` or `exhausted`.
     `network_before_upload`, 401, 429, 502 `signature_failed`, the sidecar unreachable, or a 200
     `posting_disabled` for a live attempt): **not an attempt**, never runs out. Retried hourly,
     honouring `paused_until` when the sidecar gives one. One Telegram message when the streak
-    starts, none until it ends in a post or a real failure.
+    starts. The refusal keeps its attempt number (the record says `outcome: deferred`, which is not
+    counted), so a stale run cannot take the number and call the sidecar before the wait is over; a
+    streak keeps only its newest record, with the streak's start in it (`since`).
+  - **Deferral ceiling:** a streak older than 48 hours sends a second alert (`TikTok has been refused
+    for 48h: <reason>; N clip(s) waiting`), once a day while it lasts, and marks the clip `needs_you`
+    (`needsYou` in its newest attempt record, plus a notice). It still burns no attempts and is still
+    retried hourly.
+  - **Recovery is one clip per run:** when the sidecar comes back and several deferred clips are due,
+    Pick Due Clip returns one clip per run, the one that has waited longest first (`since`). The
+    sidecar's daily cap stays the hard limit.
   - **Failed** (counts): 502 `publish_rejected`.
   - **Failed for good**: 400, 413, 422. A 422 `unknown_account` alerts that the sidecar does not know
     the account `ascendlore` (add it to `accounts.yaml`).
@@ -110,8 +126,24 @@ printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.abandoned.json"
 
 For TikTok resolve the sidecar ledger first, in `tiktok-sidecar`:
 `make ledger-resolve ACCOUNT=ascendlore KEY='<job>/<clip>' OUTCOME=posted` (or `not_posted`).
-A YouTube video recorded by hand as posted is not in the sha256 ledger; the same bytes under another
-name could be uploaded again.
+
+**The YouTube ledger** (`.ascendlore/state/youtube-posted/<sha256>.json`) is reserved with an exclusive
+create BEFORE the upload (`{"state":"uploading",...}`) and finalised to `posted` with the video id
+after it. A reservation nobody finalised (a crashed or timed-out upload) is **ambiguous, never
+free**: the same bytes under any name are not uploaded (`sha_reserved`) until you resolve it. A
+definite failure releases the reservation. The alert names the exact ledger file. To resolve:
+
+```bash
+L='/data/reelsmith-inbox/.ascendlore/state/youtube-posted/<sha256>.json'   # the path is in the alert
+# it IS live: the posted record above AND the ledger entry, so the bytes are recorded too
+printf '{"state":"posted","videoId":"<the 11-character video id>"}\n' > "$L"
+# it is NOT live and may be retried: delete the attempt record above AND the ledger entry
+rm "$L"
+# give up: leave the ledger entry (the bytes stay blocked) and create the abandoned record
+```
+
+The video id may be omitted (`{"state":"posted"}`); then a later duplicate is recorded as posted
+without an id.
 
 ## File access (the inbox is a synced folder, so anything in it can be planted)
 
@@ -131,9 +163,12 @@ A violation ends YouTube for that clip at once (`unsafe_clip` / `clip_changed`) 
 results-log problem is reported on Finalize but does not stop either platform. The TikTok clip is
 read by the sidecar, not n8n.
 
-Text from the manifest is data: links, @mentions and angle brackets are removed from the YouTube
-title and description. The only link is the appended `Source: <url>` credit, and only when
-`source_url` starts with `https://`.
+Text from the manifest is data: links (with a scheme, `www.`, `mailto:`), bare domains (`bit.ly/x`,
+`example.com`, anything with a path or a common TLD), @mentions and angle brackets are removed from the
+YouTube title and description. The only link is the appended `Source: <url>` credit, and the
+`source_url` must be an `https://` link on `youtube.com`, `www.youtube.com`, `m.youtube.com` or
+`youtu.be`. Any other non-empty `source_url` refuses the clip for YouTube (`bad_source_url`, no
+retry, one clear alert); TikTok is unaffected. An empty `source_url` is fine (no credit).
 
 ## Execution data
 
@@ -157,8 +192,8 @@ written; the account is expected to run with `provenance_mode: off`). The rest a
 
 ```bash
 cd projects/ascendlore-social-publish/scripts
-node publish-logic.check.js   # 32 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 64 ways in memory; each must turn a check red
+node publish-logic.check.js   # 41 checks; exit 0 on pass
+node mutation-check.js        # breaks the logic 91 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 
@@ -220,13 +255,21 @@ the placeholder. Its selfcheck was not ported.
    run against the live Syncthing pod [UNVERIFIED].
 5. **Sidecar.** The `ascendlore` entry in `accounts.yaml` with its inbox on the same folder,
    `POSTING_ENABLED` still `false` for the first dry runs.
-6. Import the JSON (`scripts/import-workflows.sh`), attach the YouTube credential, then
+6. **Before the sidecar Deployment change is applied, the Syncthing folder `ascendlore-inbox` must
+   already exist on the volume** (steps 2 and 3, folder accepted and the directory present at
+   `/var/syncthing/ascendlore-inbox`). The sidecar mounts it as a `subPath` of a read-only PVC volume;
+   a missing directory may leave that pod unable to start, which would take reelsmith's posting down
+   with it [UNVERIFIED, from review]. Also confirm on the cluster Syncthing that `autoAcceptFolders` is
+   off for the Mac device and that no folder is rooted at the volume root (`/var/syncthing`); Pick Due
+   Clip refuses to run if it finds a Syncthing marker over the state directory.
+7. Import the JSON (`scripts/import-workflows.sh`), attach the YouTube credential, then
    `scripts/deploy-workflow.sh --workflow-id ID --dry-run`, a hand run, `--live` (refused while the
    credential is unbound).
-7. Reelsmith's alert rules would pick up ascendlore's series once the multi-account sidecar runs:
-   `manifests/PROPOSED-reelsmith-alerts.diff` (not applied; apply it in the same rollout as that
-   sidecar).
-8. No CI job runs these checks yet (reelsmith's has `.github/workflows/reelsmith-selfcheck.yaml`).
+8. Reelsmith's alert rules would pick up ascendlore's series once the multi-account sidecar runs:
+   `manifests/PROPOSED-reelsmith-alerts.diff` (not applied). It ships in the **same rollout** as the
+   multi-account sidecar image and must be **reverted with it** (rolling the sidecar back without
+   reverting the alert rules would leave rules selecting an `account` label the old image does not emit).
+9. No CI job runs these checks yet (reelsmith's has `.github/workflows/reelsmith-selfcheck.yaml`).
 
 ## UNVERIFIED
 

@@ -8,10 +8,13 @@
 //                                        with the outcome after it. n is the attempt number.
 //   <clip>.<platform>.posted.json        written AFTER the platform accepted the upload.
 //   <clip>.<platform>.abandoned.json     written by hand: give this platform up for this clip.
-//   <clip>.<platform>.deferred.json      the platform refused before anything reached it (sidecar
-//                                        paused/busy/401/429/posting disabled): not an attempt.
-// STATE_DIR/youtube-posted/<sha256>.json is the YouTube ledger: a clip whose bytes were already
-// posted is never uploaded again, whatever its file name or job.
+//   An attempt record whose outcome is `deferred` is a refusal before anything reached the
+//   platform (sidecar paused/busy/401/429/posting disabled): it keeps its attempt number (so a
+//   stale run cannot reuse it) but does not count against the 3 attempts.
+// STATE_DIR/youtube-posted/<sha256>.json is the YouTube ledger: reserved (`uploading`) with an
+// exclusive create BEFORE an upload, finalised to `posted` with the video id after it. A clip whose
+// bytes were already posted is never uploaded again, whatever its file name or job; a reservation
+// nobody finalised is ambiguous, never free.
 // A platform is, per clip: posted | abandoned | exhausted (3 attempts used, or a refusal that
 // can never succeed) | ambiguous (an upload may be live: never retried by n8n) | inflight |
 // wait (failed or deferred, waiting) | due.
@@ -43,6 +46,8 @@ const RETRY_GAP_MIN = 60;       // a failed platform is retried this long after 
 const STALE_ATTEMPT_MIN = 60;   // an attempt with no outcome after this was interrupted: ambiguous.
                                 // Must stay above the workflow's executionTimeout (2400 s).
 const MIN_BYTES = 1024;         // a clip of 1 KB or less is junk
+const ESCALATE_AFTER_H = 48;    // a deferral streak this old is escalated (once a day) and the clip marked needs_you
+const SYNC_MARKERS = ['.stfolder', '.stignore', '.stversions']; // a Syncthing folder rooted here
 const MAX_CLIP_MB = 150;        // the whole file is read into memory for YouTube (untested at 150 MiB on the 1Gi runner)
 const MAX_MANIFESTS_SCANNED = 100;   // per run, oldest first
 const MAX_ROWS_PER_MANIFEST = 500;
@@ -276,6 +281,21 @@ function captionUsable(text) {
   return !BLANK_RE.test(body);
 }
 
+// Manifest text is data, not markup: links (with a scheme, www., mailto:, or a bare domain with a
+// path or a common TLD) and @mentions are removed.
+const LINK_RE = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)\S*/gi;
+// Only TLDs that are not also common short words ("no.So", "ok.is" must survive a missing space).
+const TLDS = 'com|net|org|io|co|ly|gg|tv|xyz|app|dev|link|info|biz|ai|gl|page|site|online|store|shop|club|ru|cn|za';
+const BARE_DOMAIN_RE = new RegExp(`\\b(?:[a-z0-9-]+\\.)+(?:${TLDS})\\b(?:\\/\\S*)?|\\b(?:[a-z0-9-]+\\.)+[a-z]{2,}\\/\\S*`, 'gi');
+function stripLinks(text) {
+  return String(text == null ? '' : text)
+    .replace(LINK_RE, ' ')
+    .replace(BARE_DOMAIN_RE, ' ')
+    .replace(/@[\p{L}\p{N}_.]*/gu, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ *\n */g, '\n');
+}
+
 // -> {title, caption} when the row can be posted to both platforms, else null.
 // YouTube needs a title; TikTok a caption (the description, or the title when that is unusable).
 function clipText(row) {
@@ -328,7 +348,18 @@ const recordFile = (job, nfc, platform, kind) => path.join(stateDirOf(job), `${n
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 const ytLedgerFile = (sha) => path.join(YT_LEDGER_DIR, `${sha}.json`);
-const ytLedgerHit = (sha) => (SHA_RE.test(String(sha)) ? readJson(ytLedgerFile(sha)).data : null);
+const ytLedgerEntry = (sha) => (SHA_RE.test(String(sha)) ? readJson(ytLedgerFile(sha)).data : null);
+// Reserve a clip's bytes BEFORE the upload (exclusive create). true: ours. false: an entry exists.
+const reserveYoutubeSha = (sha, pick, attempt) => writeJsonExclusive(ytLedgerFile(sha), {
+  state: 'uploading', sha256: sha, clip_key: pick.clip_key, attempt, startedAt: nowIso, execId,
+});
+// A definite failure frees OUR reservation (same clip, same attempt); anything else stays.
+function releaseYoutubeSha(sha, pick, attempt) {
+  const entry = ytLedgerEntry(sha);
+  if (entry && entry.state === 'uploading' && entry.clip_key === pick.clip_key && entry.attempt === attempt) {
+    fs.rmSync(ytLedgerFile(sha), { force: true });
+  }
+}
 
 // -> {status, attempts, next, lastMs, ambiguous: {file, data, interrupted} | null, deferred}
 //   attempts: attempt files present; next: the attempt number a new attempt would take.
@@ -341,6 +372,8 @@ function platformState(names, job, nfc, platform) {
   if (own.includes('abandoned.json')) return { ...base, status: 'abandoned' };
   let inflight = false;
   let permanent = false;
+  let counted = 0;  // attempts that count against MAX_ATTEMPTS: everything but a deferral
+  let tail = [];    // the deferrals since the last real attempt (a deferral streak)
   for (const n of nums) {
     const file = recordFile(job, nfc, platform, `attempt-${n}`);
     const { data, mtimeMs } = readJson(file);
@@ -354,20 +387,31 @@ function platformState(names, job, nfc, platform) {
         return { ...base, status: 'ambiguous', ambiguous: { file, data: data || {}, interrupted: true } };
       }
       inflight = true;
-    } else if (data && data.permanent === true) permanent = true;
+      counted += 1;
+      tail = [];
+    } else if (outcome === 'deferred') {
+      tail.push({ n, file, data: data || {} });
+    } else {
+      counted += 1;
+      tail = [];
+      if (data && data.permanent === true) permanent = true;
+    }
   }
+  base.counted = counted;
   if (inflight) return { ...base, status: 'inflight' };
-  if (permanent || nums.length >= MAX_ATTEMPTS) return { ...base, status: 'exhausted' };
-  // A deferral (the platform refused before anything reached it) is not an attempt: it waits
+  if (permanent || counted >= MAX_ATTEMPTS) return { ...base, status: 'exhausted' };
+  // A deferral (the platform refused before anything reached it) is not counted: it waits
   // RETRY_GAP_MIN, or until the platform said it would be back (paused_until), and never runs out.
-  const def = own.includes('deferred.json') ? (readJson(recordFile(job, nfc, platform, 'deferred')).data || {}) : null;
-  const gap = RETRY_GAP_MIN * 60000;
-  const deferredMs = def && Date.parse(def.at) ? Date.parse(def.at) : 0;
-  const untilMs = def && Date.parse(def.until) ? Date.parse(def.until) : 0;
-  const readyAt = Math.max(nums.length ? base.lastMs + gap : 0, deferredMs ? deferredMs + gap : 0, untilMs);
+  // Its attempt record stays, so its number can never be taken again by a stale run.
+  const last = tail.length ? tail[tail.length - 1] : null;
+  const untilMs = last && Date.parse(last.data.until) ? Date.parse(last.data.until) : 0;
+  const readyAt = Math.max(nums.length ? base.lastMs + RETRY_GAP_MIN * 60000 : 0, untilMs);
   return {
     ...base,
-    deferred: def ? { at: def.at, until: def.until, code: def.code, alertedAt: def.alertedAt } : null,
+    deferred: last ? {
+      since: tail[0].data.since || tail[0].data.decidedAt || nowIso, count: tail.length, code: last.data.code,
+      until: last.data.until, alertedAt: last.data.alertedAt, needsYou: last.data.needsYou === true, file: last.file, data: last.data,
+    } : null,
     status: readyAt && nowMs < readyAt ? 'wait' : 'due',
   };
 }
@@ -442,22 +486,25 @@ async function sendAlert(text) {
   }
 }
 
-// Fixed strings + code + the validated file name only: never a caption or sidecar output.
-function ambiguousText(platform, clipKey, filename, attempt) {
+// Fixed strings + code + the validated file name and a hex sha only: never a caption or sidecar
+// output. A YouTube resolution must touch the ledger entry too, or the same bytes could be
+// uploaded again (or stay blocked): posted -> write the entry as posted; retry -> delete it.
+function ambiguousText(platform, clipKey, filename, attempt, sha) {
   const dir = path.join(CLIPS_DIR, clipKey.split('/')[0]);
   const rec = (kind) => `${dir}/${filename}.${platform}.${kind}.json`;
+  const ledger = platform === 'youtube' && SHA_RE.test(String(sha)) ? ytLedgerFile(sha) : '';
   return `Ascendlore ${LABEL[platform]}: upload outcome unknown (attempt ${attempt}). It may be live, so n8n will NOT retry it.`
     + `\nfile: ${filename}\nCheck the ${LABEL[platform]} channel by hand, then in the n8n worker pod:`
-    + `\n- it is live: create ${rec('posted')}`
-    + `\n- it is not live, retry: delete ${rec('attempt-' + attempt)}`
-    + `\n- give up: create ${rec('abandoned')}`
+    + `\n- it is live: create ${rec('posted')}` + (ledger ? ` AND ${ledger} = {"state":"posted","videoId":"<id>"}` : '')
+    + `\n- it is not live, retry: delete ${rec('attempt-' + attempt)}` + (ledger ? ` AND ${ledger}` : '')
+    + `\n- give up: create ${rec('abandoned')} (leave the ledger entry: the bytes stay blocked)`
     + (platform === 'tiktok' ? `\nAlso resolve the sidecar ledger first: make ledger-resolve ACCOUNT=ascendlore KEY='${clipKey}' OUTCOME=posted|not_posted` : '');
 }
 
 // Alert for an ambiguous attempt, then stamp alertedAt so it is told once. Throws when the
 // send fails (alertedAt stays unset, so the next Pick Due Clip run tells it again).
 async function alertAmbiguous(platform, clipKey, filename, file, data) {
-  await sendAlert(ambiguousText(platform, clipKey, filename, data.n || ''));
+  await sendAlert(ambiguousText(platform, clipKey, filename, data.n || '', data.sha256));
   writeJsonAtomic(file, { ...data, alertedAt: nowIso });
 }
 
@@ -486,49 +533,68 @@ function appendResultRow(job, cells) {
   }
 }
 
+// A deferral streak keeps ONE attempt record: the newest. Older deferred records (lower numbers, which
+// nothing can claim again because the next number is always the highest + 1) are removed, so an
+// hourly retry for days does not pile up files. The streak's start travels in the newest record.
+function pruneOlderDeferrals(job, filename, platform, keep) {
+  const prefix = `${filename}.${platform}.attempt-`;
+  for (const name of claimNames(job)) {
+    const m = name.startsWith(prefix) ? /^(\d{1,4})\.json$/.exec(name.slice(prefix.length)) : null;
+    if (!m || Number(m[1]) >= keep) continue;
+    const file = recordFile(job, filename, platform, `attempt-${m[1]}`);
+    const data = readJson(file).data;
+    if (data && data.outcome === 'deferred') fs.rmSync(file, { force: true });
+  }
+}
+
 // outcome: {kind: 'posted'|'failed'|'ambiguous'|'deferred', code, permanent?, videoId?, sha256?, until?}
-//   deferred: the platform refused before anything reached it. Not an attempt (the attempt
-//   record is removed), retried after RETRY_GAP_MIN or `until`, one alert per deferral streak.
-// The posted record is written first: it is what stops a re-run, so it must land even if
-// everything after it fails. A failed Telegram send is returned, never thrown: the other
-// platform still has to run (Finalize fails the execution at the very end).
-// A results-log problem is returned as logError, not thrown, for the same reason.
+//   deferred: the platform refused before anything reached it. The attempt record is KEPT (outcome
+//   `deferred`, so its number stays taken) but does not count against the 3 attempts; it is retried
+//   after RETRY_GAP_MIN or `until`, with one alert per deferral streak (Pick Due Clip escalates a
+//   streak older than 48 h).
+// Order of writes: the YouTube ledger entry (reserved -> posted, or released after a definite
+// failure), then the per-clip posted record (what stops a re-run, so it must land even if everything
+// after it fails), then the attempt outcome. A failed Telegram send is returned, never thrown: the
+// other platform still has to run (Finalize fails the execution at the very end). A results-log
+// problem is returned as logError, not thrown, for the same reason.
 // -> {platform, kind, status, code, alerted, alertError, logError}
 async function settle(platform, pick, attempt, outcome) {
   const job = pick.job;
   const attemptFile = recordFile(job, pick.filename, platform, `attempt-${attempt}`);
-  const deferredFile = recordFile(job, pick.filename, platform, 'deferred');
   const code = outcome.code || outcome.kind;
-  const prevDeferred = readJson(deferredFile).data;
-  let decided = null;
-  let deferredRecord = null;
+  const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
+  let streak = null;
   if (outcome.kind === 'deferred') {
-    fs.rmSync(attemptFile, { force: true });
-    deferredRecord = {
-      at: nowIso, code, ...(outcome.until ? { until: outcome.until } : {}),
-      ...(prevDeferred && prevDeferred.alertedAt ? { alertedAt: prevDeferred.alertedAt } : {}),
-    };
-    writeJsonAtomic(deferredFile, deferredRecord);
-  } else {
-    const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
-    if (outcome.kind === 'posted') {
-      if (platform === 'youtube' && SHA_RE.test(String(outcome.sha256))) {
-        writeJsonExclusive(ytLedgerFile(outcome.sha256), {
-          sha256: outcome.sha256, clip_key: pick.clip_key, videoId: outcome.videoId || '', postedAt: nowIso,
-        });
-      }
-      writeJsonExclusive(recordFile(job, pick.filename, platform, 'posted'), {
-        postedAt: nowIso, attempt, execId, clip_key: pick.clip_key, code, ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+    // The streak this deferral continues: judged without the attempt being settled.
+    const others = claimNames(job).filter((n) => n !== path.basename(attemptFile));
+    streak = platformState(others, job, pick.filename, platform).deferred;
+  }
+  if (outcome.kind === 'posted') {
+    if (platform === 'youtube' && SHA_RE.test(String(outcome.sha256))) {
+      writeJsonAtomic(ytLedgerFile(outcome.sha256), {
+        state: 'posted', sha256: outcome.sha256, clip_key: pick.clip_key, videoId: outcome.videoId || '', postedAt: nowIso,
       });
     }
-    decided = {
-      ...prior, outcome: outcome.kind, code, decidedAt: nowIso, execId,
-      ...(outcome.permanent ? { permanent: true } : {}),
-      ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
-    };
-    writeJsonAtomic(attemptFile, decided);
-    fs.rmSync(deferredFile, { force: true }); // a real attempt ended the deferral streak
+    writeJsonExclusive(recordFile(job, pick.filename, platform, 'posted'), {
+      postedAt: nowIso, attempt, execId, clip_key: pick.clip_key, code, ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+    });
+  } else if (outcome.kind === 'failed' && platform === 'youtube' && SHA_RE.test(String(outcome.sha256))) {
+    releaseYoutubeSha(outcome.sha256, pick, attempt);
   }
+  const decided = {
+    ...prior, outcome: outcome.kind, code, decidedAt: nowIso, execId,
+    ...(outcome.permanent ? { permanent: true } : {}),
+    ...(outcome.videoId ? { videoId: outcome.videoId } : {}),
+    ...(platform === 'youtube' && SHA_RE.test(String(outcome.sha256)) ? { sha256: outcome.sha256 } : {}),
+    ...(outcome.kind === 'deferred' ? {
+      since: streak ? streak.since : nowIso,
+      ...(outcome.until ? { until: outcome.until } : {}),
+      ...(streak && streak.alertedAt ? { alertedAt: streak.alertedAt } : {}),
+      ...(streak && streak.needsYou ? { needsYou: true } : {}),
+    } : {}),
+  };
+  writeJsonAtomic(attemptFile, decided);
+  if (outcome.kind === 'deferred') pruneOlderDeferrals(job, pick.filename, platform, attempt);
   const state = platformState(claimNames(job), job, pick.filename, platform);
   let logError = '';
   try {
@@ -553,16 +619,18 @@ async function settle(platform, pick, attempt, outcome) {
       let text;
       if (code === 'unknown_account') {
         text = `Ascendlore ${LABEL[platform]}: the sidecar does not know the account "ascendlore" (422 unknown_account). Add it to accounts.yaml in tiktok-sidecar. Nothing was uploaded and this clip will not be retried.`;
+      } else if (code === 'bad_source_url') {
+        text = `Ascendlore ${LABEL[platform]}: the clip was refused for ${LABEL[platform]} and will not be retried: the manifest's source_url is not an https link on youtube.com, www.youtube.com, m.youtube.com or youtu.be. Fix the link in the manifest (a new export) or leave it. The other platform is unaffected.`;
       } else if (state.status === 'exhausted') {
-        text = `Ascendlore ${LABEL[platform]}: failed for good after ${state.attempts} attempt(s); no more retries. The other platform is unaffected.`;
+        text = `Ascendlore ${LABEL[platform]}: failed for good after ${state.counted} attempt(s); no more retries. The other platform is unaffected.`;
       } else {
         text = `Ascendlore ${LABEL[platform]}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; it is retried in about ${RETRY_GAP_MIN} min.`;
       }
       await sendAlert(text + line);
       summary.alerted = true;
-    } else if (outcome.kind === 'deferred' && !(prevDeferred && prevDeferred.alertedAt)) {
-      await sendAlert(`Ascendlore ${LABEL[platform]}: not taken (nothing reached ${LABEL[platform]}). That is not counted as an attempt; it is retried hourly${outcome.until ? ', not before ' + outcome.until : ''}. No more messages about this clip until it posts or fails.${line}`);
-      writeJsonAtomic(deferredFile, { ...deferredRecord, alertedAt: nowIso });
+    } else if (outcome.kind === 'deferred' && !(streak && streak.alertedAt)) {
+      await sendAlert(`Ascendlore ${LABEL[platform]}: not taken (nothing reached ${LABEL[platform]}). That is not counted as an attempt; it is retried hourly${outcome.until ? ', not before ' + outcome.until : ''}. No more messages about this clip until it posts or fails (a streak over ${ESCALATE_AFTER_H} h is escalated once a day).${line}`);
+      writeJsonAtomic(attemptFile, { ...decided, alertedAt: nowIso });
       summary.alerted = true;
     }
   } catch (e) {

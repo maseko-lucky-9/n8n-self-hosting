@@ -258,14 +258,14 @@ s.check('YouTube gets the manifest title and description plus the source_url cre
   const root = h.makeRoot();
   const long = 'T'.repeat(120);
   h.addJob(root, 'jobA', { rows: [
-    { filename: 'a.mp4', title: `<b>${long}</b>`, description: 'About the clip', source_url: 'https://example.com/watch?v=1' },
+    { filename: 'a.mp4', title: `<b>${long}</b>`, description: 'About the clip', source_url: 'https://www.youtube.com/watch?v=1' },
     { filename: 'b.mp4', title: 'Plain', description: 'No credit', source_url: '' },
   ] });
   const first = await run(root, at(D1, '18:00'));
   const [yt] = first.calls.youtube;
   assert.equal(yt.title.length, 100);
   assert.ok(!/[<>]/.test(yt.title));
-  assert.equal(yt.description, 'About the clip\n\nSource: https://example.com/watch?v=1');
+  assert.equal(yt.description, 'About the clip\n\nSource: https://www.youtube.com/watch?v=1');
   assert.equal(first.calls.tiktok[0].caption, 'About the clip');
   assert.equal(first.calls.tiktok[0].hashtags, '["#a","#b"]');
   const second = await run(root, at(D2, '18:00'));
@@ -501,15 +501,18 @@ s.check('refusals that never reached TikTok do not count as attempts: hourly ret
       const r = await run(root, at(D1, t), opts);
       calls += r.calls.tiktok.length;
       tiktokAlerts += r.alerts.filter((x) => /TikTok/.test(x)).length;
-      assert.deepEqual(ttState(root, 'attempt'), [], `${label} ${t}: a refusal was recorded as an attempt`);
-      assert.deepEqual(ttState(root, 'deferred'), ['only.mp4.tiktok.deferred.json'], `${label} ${t}`);
+      // The attempt number stays taken (a stale run cannot reuse it) but the record says `deferred`, which
+      // does not count; a streak keeps one record, the newest, however long it lasts.
+      const files = ttState(root, 'attempt');
+      assert.equal(files.length, 1, `${label} ${t}: one record for the whole streak: ${files}`);
+      assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'tiktok', Number(/attempt-(\d+)/.exec(files[0])[1])).outcome, 'deferred', `${label} ${t}`);
     }
     assert.equal(calls, callsBefore23, `${label}: hourly retries`);
     assert.equal(tiktokAlerts, 1, `${label}: one Telegram message, not one an hour`);
     const done = await run(root, at(D1, '23:00')); // the sidecar takes it
     assert.equal(done.calls.tiktok.length, 1, `${label}: retried at 23:00`);
     assert.deepEqual(ttState(root, 'posted'), ['only.mp4.tiktok.posted.json'], label);
-    assert.deepEqual(ttState(root, 'deferred'), [], `${label}: the deferral ended`);
+    assert.equal(h.readJson(h.stateFile(root, 'jobA', ttState(root, 'attempt').pop())).outcome, 'posted', `${label}: the last attempt posted`);
     assert.equal(done.alerts.filter((x) => /TikTok/.test(x)).length, 0, `${label}: success is silent`);
   }
 });
@@ -605,19 +608,45 @@ s.check('overlapping runs cannot start the same TikTok attempt either', async ()
 
 // ---- what goes into the YouTube text ---------------------------------------------------------
 
-s.check('manifest text is stripped of links and @mentions before it reaches YouTube; only an https source credit is added', async () => {
+s.check('manifest text is stripped of links, bare domains and @mentions before it reaches YouTube; only a YouTube https source credit is added', async () => {
   const root = h.makeRoot();
   h.addJob(root, 'jobA', { rows: [
-    { filename: 'a.mp4', title: 'Watch https://evil.example/x now @someone www.bad.com', description: 'Great talk http://insecure.example/a and @naval mailto:x@y.example <b>bold</b>', source_url: 'https://example.com/ep?v=1' },
-    { filename: 'b.mp4', title: 'Plain', description: 'd', source_url: 'http://example.com/ep' },
+    { filename: 'a.mp4', title: 'Watch https://evil.example/x now @someone www.bad.com', description: 'Great talk http://insecure.example/a and @naval mailto:x@y.example <b>bold</b>', source_url: 'https://youtu.be/ep?v=1' },
+    { filename: 'b.mp4', title: 'Join bit.ly/x today', description: 'Visit example.com or sub.site.org/path and a.io. Dr. Smith said 3.5 million, ok.', source_url: 'https://m.youtube.com/watch?v=2' },
   ] });
   const first = (await run(root, at(D1, '18:00'))).calls.youtube[0];
   assert.equal(first.title, 'Watch now');
-  assert.ok(!/@|http|www|evil|insecure|mailto/i.test(first.description.replace('Source: https://example.com/ep?v=1', '')), first.description);
-  assert.ok(first.description.endsWith('\n\nSource: https://example.com/ep?v=1'));
+  assert.ok(!/@|http|www|evil|insecure|mailto/i.test(first.description.replace('Source: https://youtu.be/ep?v=1', '')), first.description);
+  assert.ok(first.description.endsWith('\n\nSource: https://youtu.be/ep?v=1'));
   assert.equal(first.description.split('http').length, 2, 'the credit is the only link');
   const second = (await run(root, at(D2, '18:00'))).calls.youtube[0];
-  assert.equal(second.description, 'd', 'an http:// source_url is not credited');
+  assert.equal(second.title, 'Join today');
+  const body = second.description.split('\n\nSource:')[0];
+  assert.ok(!/bit\.ly|example\.com|site\.org|a\.io/.test(body), body);
+  assert.ok(/Dr\. Smith said 3\.5 million/.test(body), 'ordinary dots survive: ' + body);
+});
+
+s.check('a source_url that is not an https YouTube link refuses the clip for YouTube with one clear alert; TikTok still posts', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: [
+    { filename: 'a.mp4', source_url: 'https://evil.example/watch?v=1' },
+    { filename: 'b.mp4', source_url: 'http://youtube.com/watch?v=1' },
+    { filename: 'c.mp4', source_url: 'https://youtube.com.evil.example/x' },
+    { filename: 'd.mp4', source_url: '' },
+  ] });
+  const first = await run(root, at(D1, '18:00'));
+  assert.equal(first.calls.youtube.length, 0, 'nothing reached the YouTube node');
+  assert.equal(first.calls.tiktok.length, 1);
+  assert.ok(claimsOf(root, 'jobA').includes('a.mp4.youtube.abandoned.json') || attemptOf(root, 'jobA', 'a.mp4', 'youtube', 1).permanent === true);
+  assert.equal(attemptOf(root, 'jobA', 'a.mp4', 'youtube', 1).code, 'bad_source_url');
+  const alerts = first.alerts.filter((t) => /not an https link on youtube/.test(t));
+  assert.equal(alerts.length, 1, JSON.stringify(first.alerts));
+  for (const [i, c] of ['b.mp4', 'c.mp4'].entries()) {
+    const r = await run(root, at(['2026-12-01', '2026-12-02'][i], '18:00'));
+    assert.equal(r.calls.youtube.length, 0, c);
+  }
+  const last = await run(root, at('2026-12-03', '18:00'));
+  assert.equal(last.calls.youtube.length, 1, 'an empty source_url is fine (no credit)');
 });
 
 // ---- the descriptor's real path --------------------------------------------------------------
@@ -645,6 +674,165 @@ s.check('the opened clip must really be under the inbox (/proc/self/fd), and the
   assert.equal(inside.seen.length, 1);
   const noProc = await run1(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }); // macOS: no /proc
   assert.equal(noProc.seen.length, 1);
+});
+
+// ---- the final batch: deferral ceiling, reservations, sync markers, scan fairness ------------
+
+const pausedAnswer = (until) => answer(503, until ? { code: 'paused', paused_until: until } : { code: 'busy' });
+const attemptFilesOf = (root, clip, platform) => claimsOf(root, 'jobA').filter((n) => n.startsWith(`${clip}.${platform}.attempt-`));
+
+s.check('a deferral streak older than 48 h sends one clearly worded alert a day and marks the clip needs_you, without burning attempts', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const refused = pausedAnswer();
+  const ceiling = (r) => r.alerts.filter((t) => /refused for 48h/.test(t));
+  await run(root, at(D1, '18:00'), refused);
+  const early = await run(root, at('2026-12-01', '18:00'), refused); // 24 h in
+  assert.equal(ceiling(early).length, 0, 'not yet');
+  const late = await run(root, at('2026-12-01', '18:30'), refused);
+  assert.equal(ceiling(late).length, 0, '24.5 h is not 48 h');
+  const over = await run(root, at('2026-12-02', '18:30'), refused); // 48.5 h
+  assert.equal(ceiling(over).length, 1, JSON.stringify(over.alerts));
+  assert.match(ceiling(over)[0], /TikTok has been refused for 48h: busy; 1 clip\(s\) waiting/);
+  const same = await run(root, at('2026-12-02', '19:30'), refused);
+  assert.equal(ceiling(same).length, 0, 'once a day');
+  const next = await run(root, at('2026-12-03', '18:30'), refused);
+  assert.equal(ceiling(next).length, 1, 'again the next day');
+  const files = attemptFilesOf(root, 'only.mp4', 'tiktok');
+  const rec = h.readJson(h.stateFile(root, 'jobA', files[files.length - 1]));
+  assert.equal(rec.outcome, 'deferred');
+  assert.equal(rec.needsYou, true, 'the clip is marked needs_you');
+  assert.ok(Date.parse(rec.since) <= Date.parse(at(D1, '18:30')), 'the streak start is kept');
+  const recovered = await run(root, at('2026-12-03', '20:30')); // the sidecar is back: the clip is still taken
+  assert.equal(recovered.calls.tiktok.length, 1, 'a deferral never used up the attempts');
+  assert.deepEqual(ttState(root, 'posted'), ['only.mp4.tiktok.posted.json']);
+});
+
+s.check('when a refusing sidecar recovers, at most one deferred TikTok clip goes out per run, oldest first', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('01.mp4', '02.mp4', '03.mp4') });
+  const until = new Date(Date.parse(at('2026-12-03', '12:00'))).toISOString();
+  const paused = pausedAnswer(until);
+  for (const day of [D1, D2]) await run(root, at(day, '18:00'), paused); // one new clip a day, each refused until D3 noon
+  const ok1 = await run(root, at('2026-12-03', '18:00'));
+  assert.deepEqual(ok1.calls.tiktok.map((c) => c.clip_path), ['jobA/01.mp4'], 'oldest first, and only one');
+  const ok2 = await run(root, at('2026-12-03', '18:15'));
+  assert.deepEqual(ok2.calls.tiktok.map((c) => c.clip_path), ['jobA/02.mp4']);
+});
+
+s.check('a deferral keeps its attempt number: a stale run cannot claim it and call the sidecar before the wait is over', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  // Run B: picked attempt 1, the sidecar refused, so it is deferred until 23:00.
+  const b = await run(root, at(D1, '18:00'), pausedAnswer(new Date(Date.parse(at(D1, '23:00'))).toISOString()));
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1).outcome, 'deferred');
+  // Run A picked the same attempt number long ago and only now reaches Prepare TikTok.
+  const staleInput = [{ json: { ...b.items[0].json, ttRun: undefined } }];
+  const stale = await h.runNode(h.loadNode('prepare-tiktok.jsCode.js', { root, live: true }), { input: staleInput, now: at(D1, '18:05'), execId: 'stale-run' });
+  assert.equal(stale[0].json.ttRun, false, 'the stale run took the freed number');
+  assert.equal(attemptOf(root, 'jobA', 'only.mp4', 'tiktok', 1).outcome, 'deferred');
+});
+
+s.check('YouTube reserves the clip sha (uploading) before the upload and finalises it to posted with the video id', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const dir = path.join(h.ownState(root), 'youtube-posted');
+  let during = null;
+  const r = await run(root, at(D1, '18:00'), { stubs: { youtube: () => {
+    during = h.listDir(dir).map((n) => h.readJson(path.join(dir, n)));
+    return { uploadId: 'vid12345678' };
+  } } });
+  assert.equal(r.error, null);
+  assert.equal(during.length, 1, 'no reservation existed when the upload started');
+  assert.equal(during[0].state, 'uploading');
+  assert.equal(during[0].clip_key, 'jobA/only.mp4');
+  const [name] = h.listDir(dir);
+  const done = h.readJson(path.join(dir, name));
+  assert.deepEqual([done.state, done.videoId], ['posted', 'vid12345678']);
+});
+
+s.check('a YouTube reservation nobody finalised is ambiguous, never free: same bytes under another name are not uploaded, and the alert names the ledger file', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { youtube: ytTimesOut } }); // ambiguous: the reservation stays
+  const dir = path.join(h.ownState(root), 'youtube-posted');
+  const [name] = h.listDir(dir);
+  assert.equal(h.readJson(path.join(dir, name)).state, 'uploading');
+  const alert = first.alerts.find((t) => /YouTube/.test(t) && /outcome unknown/.test(t));
+  assert.ok(alert.includes(path.join(dir, name)), 'the alert names the ledger file:\n' + alert);
+  assert.ok(alert.includes('"state":"posted"'), 'and the JSON to drop in');
+  // The same bytes as another clip: not free.
+  h.addJob(root, 'jobB', { rows: [{ filename: 'copy.mp4', fill: 'jobA/only.mp4' }] });
+  const second = await run(root, at(D2, '18:00'));
+  assert.equal(second.calls.youtube.filter((c) => c.clip === 'jobB/copy.mp4').length, 0, 'uploaded bytes that may already be live');
+  assert.equal(h.readJson(h.stateFile(root, 'jobB', 'copy.mp4.youtube.attempt-1.json')).code, 'sha_reserved');
+  // A crashed run (worker killed after the reservation) leaves the same thing behind.
+  const crashed = h.makeRoot();
+  h.addJob(crashed, 'jobA', { rows: clips('only.mp4') });
+  const k = await run(crashed, at(D1, '18:00'), { stubs: { youtube: () => { throw Object.assign(new Error('killed'), { kill: true }); } } });
+  assert.ok(k.error, 'the worker died');
+  const later = await run(crashed, at(D1, '20:30'));
+  assert.equal(later.calls.youtube.length, 0, 'an interrupted upload is not retried');
+  assert.equal(h.readJson(path.join(h.ownState(crashed), 'youtube-posted', h.listDir(path.join(h.ownState(crashed), 'youtube-posted'))[0])).state, 'uploading');
+});
+
+s.check('a manual resolution drops in the documented JSON: the posted record plus the ledger entry, and the bytes are never uploaded', async () => {
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+  const first = await run(root, at(D1, '18:00'), { stubs: { youtube: ytTimesOut } });
+  const alert = first.alerts.find((t) => /outcome unknown/.test(t) && /YouTube/.test(t));
+  const ledger = /(\/\S*youtube-posted\/[0-9a-f]{64}\.json)/.exec(alert)[1].replace(/^.*\/\.ascendlore\/state/, h.ownState(root));
+  fs.writeFileSync(ledger, '{"state":"posted","videoId":"manual12345"}\n');
+  fs.writeFileSync(h.stateFile(root, 'jobA', 'only.mp4.youtube.posted.json'), '{"postedAt":"2026-11-30T16:00:00.000Z"}\n');
+  h.addJob(root, 'jobB', { rows: [{ filename: 'copy.mp4', fill: 'jobA/only.mp4' }] });
+  const next = await run(root, at(D2, '18:00'));
+  assert.equal(next.calls.youtube.length, 0);
+  const rec = h.readJson(h.stateFile(root, 'jobB', 'copy.mp4.youtube.posted.json'));
+  assert.deepEqual([rec.code, rec.videoId], ['duplicate_sha', 'manual12345']);
+});
+
+s.check('Pick Due Clip refuses to run, with one alert a day, when a Syncthing marker sits over the volume root or the state directory', async () => {
+  for (const where of ['root', 'own']) {
+    for (const marker of ['.stfolder', '.stignore']) {
+      const root = h.makeRoot();
+      h.addJob(root, 'jobA', { rows: clips('only.mp4') });
+      const dir = where === 'root' ? root : path.join(root, '.ascendlore');
+      fs.mkdirSync(dir, { recursive: true });
+      if (marker === '.stfolder') fs.mkdirSync(path.join(dir, marker)); else fs.writeFileSync(path.join(dir, marker), '');
+      const label = `${marker} in ${where}`;
+      const first = await run(root, at(D1, '18:00'));
+      assert.ok(first.error && /Syncthing marker/.test(first.error.message), label);
+      assert.equal(first.calls.youtube.length + first.calls.tiktok.length, 0, label);
+      assert.equal(first.alerts.filter((t) => /Syncthing marker/.test(t)).length, 1, label);
+      assert.deepEqual(h.slotsOf(root), [], `${label}: no slot taken`);
+      const again = await run(root, at(D1, '18:30'));
+      assert.ok(again.error, `${label}: still refuses`);
+      assert.equal(again.alerts.filter((t) => /Syncthing marker/.test(t)).length, 0, `${label}: one alert a day`);
+      const tomorrow = await run(root, at(D2, '18:00'));
+      assert.equal(tomorrow.alerts.filter((t) => /Syncthing marker/.test(t)).length, 1, `${label}: again tomorrow`);
+    }
+  }
+  // The synced folder's own marker is normal and must not stop anything.
+  const fine = h.makeRoot();
+  h.addJob(fine, 'jobA', { rows: clips('only.mp4') });
+  fs.mkdirSync(path.join(h.inboxOf(fine), '.stfolder'));
+  fs.writeFileSync(path.join(h.inboxOf(fine), '.stignore'), '');
+  assert.equal((await run(fine, at(D1, '18:00'))).calls.tiktok.length, 1);
+});
+
+s.check('scan cap fairness: with over 100 manifests, those with unsettled clips are read before stuck ones, not just the 100 oldest', async () => {
+  const root = h.makeRoot();
+  for (let i = 0; i < 100; i++) {
+    const job = `j${String(i).padStart(3, '0')}`;
+    h.addJob(root, job, { rows: [{ filename: 'x.mp4', title: '' }], mtime: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString() }); // stuck: no usable title
+  }
+  h.addJob(root, 'newest', { rows: clips('good.mp4', 'next.mp4') }); // the 101st, newest
+  const early = await run(root, at(D1, '17:00')); // reads the 100 oldest, learns they are stuck
+  assert.equal(early.calls.tiktok.length, 0);
+  const r = await run(root, at(D1, '18:00'));
+  assert.deepEqual(r.calls.tiktok.map((c) => c.clip_path), ['newest/good.mp4'], 'stuck manifests starved a new one');
+  const next = await run(root, at(D2, '18:00')); // it still has an open clip: still read first
+  assert.deepEqual(next.calls.tiktok.map((c) => c.clip_path), ['newest/next.mp4'], 'a manifest with open clips went back behind the stuck ones');
 });
 
 // ---- bounded work, and skipped folders -------------------------------------------------------
@@ -751,7 +939,7 @@ s.check('isolation on the shared volume: reelsmith\'s real layout at the same PV
   assert.deepEqual(h.listDir(root), ['.ascendlore', '.slots', '.state', 'ascendlore-inbox', 'reelsmith-inbox']);
   assert.deepEqual(h.listDir(path.join(root, '.ascendlore')), ['slots', 'state']);
   assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`, `${D2}-0.json`], "reelsmith's marker for the same day did not take ascendlore's slot");
-  assert.deepEqual(h.listDir(h.ownState(root)), ['clips', 'notices.json', 'results', 'youtube-posted']);
+  assert.deepEqual(h.listDir(h.ownState(root)), ['clips', 'manifest-index.json', 'notices.json', 'results', 'youtube-posted']);
 });
 
 s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube node, credentials, no reelsmith paths', async () => {

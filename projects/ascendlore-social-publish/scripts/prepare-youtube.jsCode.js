@@ -37,18 +37,16 @@ function readClipSafely(it) {
   return clip.buf;
 }
 
-// Text that comes from the manifest is data, not markup: links, @mentions and angle brackets
-// are removed. The one link a description carries is the `Source:` credit appended below, and
-// only an https:// one.
-const clean = (s) => String(s == null ? '' : s)
-  .replace(/[<>]/g, '')
-  .replace(/(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)\S*/gi, ' ')
-  .replace(/@[\p{L}\p{N}_.]*/gu, ' ')
-  .replace(/[ \t]{2,}/g, ' ')
-  .replace(/ *\n */g, '\n');
+// Text that comes from the manifest is data, not markup: links, bare domains, @mentions and
+// angle brackets are removed (stripLinks). The one link a description carries is the `Source:`
+// credit appended below, and only an https link on YouTube's own hosts; any other source_url
+// refuses the clip for YouTube (it never reaches the upload).
+const clean = (s) => stripLinks(String(s == null ? '' : s).replace(/[<>]/g, ''));
+const YT_SOURCE_RE = /^https:\/\/(?:(?:www|m)\.)?youtube\.com(?:[/?#][^\s<>]*)?$|^https:\/\/youtu\.be(?:[/?#][^\s<>]*)?$/i;
+const sourceUrlOk = (it) => !it.source_url || YT_SOURCE_RE.test(it.source_url);
 function youtubeText(it) {
   const title = Array.from(clean(it.title).replace(/\s+/g, ' ')).slice(0, YT_TITLE_MAX).join('').trim() || 'Ascendlore';
-  const credit = /^https:\/\/[^\s<>]+$/i.test(it.source_url || '') ? `Source: ${it.source_url}` : '';
+  const credit = it.source_url ? `Source: ${it.source_url}` : '';
   const body = Array.from(clean(it.description)).slice(0, YT_DESC_MAX).join('').trim();
   return { title, description: [body, credit].filter(Boolean).join('\n\n') };
 }
@@ -62,6 +60,7 @@ try {
     out.errors.push(...settleErrors(result));
     return [{ json: out }];
   };
+  if (!sourceUrlOk(item)) return await finish({ kind: 'failed', code: 'bad_source_url', permanent: true });
   let clipBuffer;
   try {
     clipBuffer = readClipSafely(item);
@@ -71,18 +70,28 @@ try {
     const unsafe = Boolean(e && e.unsafe === true);
     return await finish({ kind: 'failed', code: unsafe ? e.code_ : 'read_failed', permanent: unsafe });
   }
-  // The YouTube ledger: the same bytes are never uploaded twice, under any name or job.
+  // The YouTube ledger: the bytes are RESERVED (exclusive create, `uploading`) before the upload and
+  // finalised to `posted` with the video id after it. Already posted: not uploaded again, under any
+  // name or job. Reserved but never finalised (a crashed or timed-out upload, or one in flight):
+  // not free, ambiguous. Unreadable: the same.
   const sha256 = crypto.createHash('sha256').update(clipBuffer).digest('hex');
-  const seen = ytLedgerHit(sha256);
-  if (seen) {
-    const id = typeof seen.videoId === 'string' && /^[A-Za-z0-9_-]{6,32}$/.test(seen.videoId) ? seen.videoId : '';
-    return await finish({ kind: 'posted', code: 'duplicate_sha', videoId: id });
+  // The attempt record carries the sha BEFORE the reservation, so a crash leaves both pointing at it.
+  writeJsonAtomic(recordFile(item.job, item.filename, 'youtube', `attempt-${attempt}`), {
+    ...(readJson(recordFile(item.job, item.filename, 'youtube', `attempt-${attempt}`)).data || {}), sha256,
+  });
+  if (!reserveYoutubeSha(sha256, item, attempt)) {
+    const seen = ytLedgerEntry(sha256);
+    if (seen && (seen.state === 'posted' || (seen.state === undefined && seen.videoId))) {
+      const id = typeof seen.videoId === 'string' && /^[A-Za-z0-9_-]{6,32}$/.test(seen.videoId) ? seen.videoId : '';
+      return await finish({ kind: 'posted', code: 'duplicate_sha', videoId: id });
+    }
+    return await finish({ kind: 'ambiguous', code: seen ? 'sha_reserved' : 'sha_unreadable', sha256 });
   }
   let binary;
   try {
     binary = await helpers.prepareBinaryData(clipBuffer, item.filename, 'video/mp4');
   } catch (e) {
-    return await finish({ kind: 'failed', code: 'read_failed' });
+    return await finish({ kind: 'failed', code: 'read_failed', sha256 });
   }
   const text = youtubeText(item);
   return [{

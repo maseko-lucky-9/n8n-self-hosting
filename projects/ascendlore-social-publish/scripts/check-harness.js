@@ -115,7 +115,7 @@ function addJob(root, job, { rows, mtime } = {}) {
   fs.mkdirSync(jobDir, { recursive: true });
   const csvRows = rows.map((r) => ({
     title: `title ${r.filename}`, description: `description ${r.filename}`, hashtags: '["#a", "#b"]', job_id: job,
-    source: 'podcast', segment_origin: 'speaker', source_url: 'https://example.com/ep1', ...r,
+    source: 'podcast', segment_origin: 'speaker', source_url: 'https://youtu.be/ep1', ...r,
   }));
   const manifestPath = path.join(jobDir, 'manifest.csv');
   fs.writeFileSync(manifestPath, toCsv(MANIFEST_HEADER, csvRows));

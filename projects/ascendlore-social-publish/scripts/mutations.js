@@ -28,6 +28,15 @@ const WINDOW = 'new clips start from 18:00';
 const THROW = 'one platform throwing a real error';
 const TTCLAIM = 'overlapping runs cannot start the same TikTok attempt';
 const TEXTSAN = 'manifest text is stripped';
+const SRC = 'a source_url that is not an https YouTube link';
+const CEIL = 'a deferral streak older than 48 h';
+const ONE = 'when a refusing sidecar recovers';
+const STALE = 'a deferral keeps its attempt number';
+const RESERVE = 'YouTube reserves the clip sha';
+const NOTFREE = 'a YouTube reservation nobody finalised';
+const MANUAL = 'a manual resolution drops in';
+const SYNCM = 'Pick Due Clip refuses to run';
+const FAIR = 'scan cap fairness';
 const PROC = 'the opened clip must really be under the inbox';
 const CAPS = 'a run reads at most';
 const SKIPPED = 'an inbox folder the picker skips';
@@ -97,7 +106,6 @@ module.exports = [
   },
   { id: 'state-read-from-synced-folder', catches: [SYNCED], edits: [{ file: COMMON, from: 'return path.join(CLIPS_DIR, job);', to: "return path.join(INBOX, job, '.claims');" }] },
   { id: 'results-log-in-the-job-folder', catches: [SYNCED], edits: [{ file: COMMON, from: 'const logPath = path.join(RESULTS_DIR, `${job}.log.csv`);', to: "const logPath = path.join(INBOX, job, 'results.log.csv');" }] },
-  { id: 'youtube-ledger-ignored', catches: [LEDGER], edits: [{ file: PREP_YT, from: 'const seen = ytLedgerHit(sha256);', to: 'const seen = null;' }] },
   { id: 'youtube-ledger-never-written', catches: [LEDGER], edits: [{ file: COMMON, from: "if (platform === 'youtube' && SHA_RE.test(String(outcome.sha256))) {", to: 'if (false) {' }] },
   { id: 'youtube-unrecognised-error-retried', catches: [YTERR], edits: [{ file: REC_YT, from: "return { kind: 'ambiguous', code: 'unrecognised_error' };", to: "return { kind: 'failed', code: 'unrecognised_error' };" }] },
   { id: 'tiktok-400-mapping-removed', catches: [NEVER], edits: [drop(REC_TT, "if (status === 400) return { kind: 'failed', code: 'bad_input', permanent: true };")] },
@@ -111,9 +119,6 @@ module.exports = [
   { id: 'tiktok-unknown-status-is-failed', catches: [MAYBE], edits: [{ file: REC_TT, from: "return { kind: 'ambiguous', code: 'http_' + (Number.isFinite(status) ? status : 'unknown') };", to: "return { kind: 'failed', code: 'http_' + (Number.isFinite(status) ? status : 'unknown') };" }] },
   { id: 'tiktok-transport-timeout-mapping-removed', catches: [MAYBE], edits: [drop(REC_TT, "if (code === 'ECONNABORTED' || /timeout of \\d+ms exceeded/i.test(message)) return { kind: 'ambiguous', code: 'timeout' };")] },
   { id: 'posting-disabled-left-without-outcome', catches: [DEFER], edits: [{ file: REC_TT, from: "const settled = outcome.kind === 'dry_run' ? { kind: 'deferred', code: outcome.code } : outcome;", to: 'const settled = outcome;' }] },
-  { id: 'paused-until-ignored', catches: [DEFER], edits: [{ file: COMMON, from: 'deferredMs ? deferredMs + gap : 0, untilMs);', to: 'deferredMs ? deferredMs + gap : 0);' }] },
-  { id: 'deferral-counted-as-attempt', catches: [DEFER], edits: [drop(COMMON, 'fs.rmSync(attemptFile, { force: true });')] },
-  { id: 'deferral-alerted-every-hour', catches: [DEFER], edits: [{ file: COMMON, from: "} else if (outcome.kind === 'deferred' && !(prevDeferred && prevDeferred.alertedAt)) {", to: "} else if (outcome.kind === 'deferred') {" }] },
   { id: 'unknown-account-text-dropped', catches: [NEVER], edits: [{ file: COMMON, from: "if (code === 'unknown_account') {", to: 'if (false) {' }] },
   { id: 'ledger-resolve-account-dropped', catches: [MAYBE], edits: [{ file: COMMON, from: 'make ledger-resolve ACCOUNT=ascendlore KEY=', to: 'make ledger-resolve KEY=' }] },
   { id: 'tiktok-attempt-claim-removed', catches: [TTCLAIM], edits: [{ file: 'prepare-tiktok.jsCode.js', from: "item.dryRun !== true && !claimAttempt('tiktok', item, item.tiktok.attempt)", to: 'false' }] },
@@ -121,9 +126,6 @@ module.exports = [
   { id: 'last-call-earlier', catches: [WINDOW], edits: [{ file: PICK, from: "const LAST_CALL = '21:00';", to: "const LAST_CALL = '20:00';" }] },
   { id: 'youtube-node-stops-the-run-on-error', catches: [THROW], edits: [{ file: BUILD, from: "and a later run retries.',\n      continueOnFail: true,", to: "and a later run retries.',\n      continueOnFail: false," }] },
   { id: 'sidecar-node-stops-the-run-on-error', catches: [THROW], edits: [{ file: BUILD, from: "and a later run retries; the sidecar ledger refuses duplicates.',\n      continueOnFail: true,", to: "and a later run retries; the sidecar ledger refuses duplicates.',\n      continueOnFail: false," }] },
-  { id: 'youtube-text-keeps-links', catches: [TEXTSAN], edits: [drop(PREP_YT, ".replace(/(?:[a-z][a-z0-9+.-]*:\\/\\/|www\\.|mailto:)\\S*/gi, ' ')")] },
-  { id: 'youtube-text-keeps-mentions', catches: [TEXTSAN], edits: [drop(PREP_YT, ".replace(/@[\\p{L}\\p{N}_.]*/gu, ' ')")] },
-  { id: 'source-credit-accepts-http', catches: [TEXTSAN], edits: [{ file: PREP_YT, from: '/^https:\\/\\/[^\\s<>]+$/i', to: '/^https?:\\/\\/[^\\s<>]+$/i' }] },
   { id: 'descriptor-real-path-unchecked', catches: [PROC], edits: [drop(COMMON, "if (real !== null && !real.startsWith(mustBeUnder + path.sep)) throw Object.assign(new Error('opened file is outside the inbox'), { outside: true });")] },
   { id: 'manifest-scan-uncapped', catches: [CAPS], edits: [{ file: PICK, from: 'const scanned = manifests.slice(0, MAX_MANIFESTS_SCANNED);', to: 'const scanned = manifests.slice();' }] },
   { id: 'row-scan-uncapped-per-manifest', catches: [CAPS], edits: [{ file: PICK, from: 'const rows = parsed.rows.slice(0, Math.min(MAX_ROWS_PER_MANIFEST, rowsLeft));', to: 'const rows = parsed.rows.slice(0, rowsLeft);' }] },
@@ -133,4 +135,38 @@ module.exports = [
   { id: 'deploy-live-goes-ahead-unbound', catches: [DEPLOY], edits: [drop('deploy-workflow.sh', "if (mode === 'live' && unbound.length) process.exit(3);")] },
   { id: 'successful-runs-keep-their-data', catches: [CONTRACT], edits: [{ file: BUILD, from: "saveDataSuccessExecution: 'none',", to: "saveDataSuccessExecution: 'all'," }] },
   { id: 'clip-cap-back-to-200', catches: [CONTRACT], edits: [{ file: COMMON, from: 'const MAX_CLIP_MB = 150;', to: 'const MAX_CLIP_MB = 200;' }] },
+  { id: 'youtube-ledger-ignored', catches: [LEDGER], edits: [{ file: PREP_YT, from: 'if (!reserveYoutubeSha(sha256, item, attempt)) {', to: 'if (false) {' }] },
+  { id: 'youtube-text-keeps-links', catches: [TEXTSAN], edits: [drop(COMMON, ".replace(LINK_RE, ' ')")] },
+  { id: 'youtube-text-keeps-bare-domains', catches: [TEXTSAN], edits: [drop(COMMON, ".replace(BARE_DOMAIN_RE, ' ')")] },
+  { id: 'youtube-text-keeps-mentions', catches: [TEXTSAN], edits: [drop(COMMON, ".replace(/@[\\p{L}\\p{N}_.]*/gu, ' ')")] },
+  { id: 'source-url-unchecked', catches: [SRC], edits: [{ file: PREP_YT, from: 'const sourceUrlOk = (it) => !it.source_url || YT_SOURCE_RE.test(it.source_url);', to: 'const sourceUrlOk = () => true;' }] },
+  { id: 'source-url-allows-http', catches: [SRC], edits: [{ file: PREP_YT, from: "const YT_SOURCE_RE = /^https:\\/\\/(?:(?:www|m)\\.)?youtube\\.com", to: "const YT_SOURCE_RE = /^https?:\\/\\/(?:(?:www|m)\\.)?youtube\\.com" }] },
+  { id: 'source-url-allows-lookalike-host', catches: [SRC], edits: [{ file: PREP_YT, from: "youtube\\.com(?:[/?#][^\\s<>]*)?$|", to: "youtube\\.com[^\\s<>]*$|" }] },
+  { id: 'bad-source-url-silent', catches: [SRC], edits: [{ file: COMMON, from: "      } else if (code === 'bad_source_url') {", to: "      } else if (code === 'bad_source_url_x') {" }] },
+  { id: 'paused-until-ignored', catches: [DEFER], edits: [{ file: COMMON, from: 'nums.length ? base.lastMs + RETRY_GAP_MIN * 60000 : 0, untilMs);', to: 'nums.length ? base.lastMs + RETRY_GAP_MIN * 60000 : 0);' }] },
+  { id: 'deferral-counted-as-attempt', catches: [DEFER], edits: [{ file: COMMON, from: "    } else if (outcome === 'deferred') {\n      tail.push({ n, file, data: data || {} });", to: "    } else if (outcome === 'deferred' && false) {\n      tail.push({ n, file, data: data || {} });" }] },
+  { id: 'deferral-alerted-every-hour', catches: [DEFER], edits: [{ file: COMMON, from: "} else if (outcome.kind === 'deferred' && !(streak && streak.alertedAt)) {", to: "} else if (outcome.kind === 'deferred') {" }] },
+  { id: 'deferral-frees-the-attempt-number', catches: [STALE], edits: [{ file: COMMON, from: '  return summary;\n}\n\n// Problems settle() carried', to: "  if (outcome.kind === 'deferred') fs.rmSync(attemptFile, { force: true });\n  return summary;\n}\n\n// Problems settle() carried" }] },
+  { id: 'deferral-records-pile-up', catches: [DEFER], edits: [{ file: COMMON, from: "  if (outcome.kind === 'deferred') pruneOlderDeferrals(job, pick.filename, platform, attempt);", to: '' }] },
+  { id: 'ceiling-after-1h', catches: [CEIL], edits: [{ file: COMMON, from: 'const ESCALATE_AFTER_H = 48;', to: 'const ESCALATE_AFTER_H = 1;' }] },
+  { id: 'ceiling-alert-every-run', catches: [CEIL], edits: [{ file: PICK, from: 'if (todays.includes(p)) continue;', to: '' }] },
+  { id: 'ceiling-alert-never', catches: [CEIL], edits: [{ file: PICK, from: "await sendAlert(`Ascendlore ${LABEL[p]}: ${LABEL[p]} has been refused for", to: "await Promise.resolve(`Ascendlore ${LABEL[p]}: ${LABEL[p]} has been refused for" }] },
+  { id: 'ceiling-needs-you-unmarked', catches: [CEIL], edits: [drop(PICK, 'writeJsonAtomic(d.file, { ...d.data, needsYou: true, needsYouAt: nowIso });')] },
+  { id: 'ceiling-streak-start-lost', catches: [CEIL], edits: [{ file: COMMON, from: 'since: streak ? streak.since : nowIso,', to: 'since: nowIso,' }] },
+  { id: 'deferred-clips-newest-first', catches: [ONE], edits: [{ file: PICK, from: 'return x === y ? 0 : (x < y ? -1 : 1); });', to: 'return x === y ? 0 : (x < y ? 1 : -1); });' }] },
+  { id: 'reservation-skipped-for-uploading', catches: [NOTFREE], edits: [{ file: PREP_YT, from: 'if (!reserveYoutubeSha(sha256, item, attempt)) {', to: "if (!reserveYoutubeSha(sha256, item, attempt) && (ytLedgerEntry(sha256) || {}).state === 'posted') {" }] },
+  { id: 'reservation-never-made', catches: [RESERVE], edits: [{ file: COMMON, from: "state: 'uploading', sha256: sha, clip_key: pick.clip_key, attempt, startedAt: nowIso, execId,", to: "state: 'posted', sha256: sha, clip_key: pick.clip_key, attempt, startedAt: nowIso, execId," }] },
+  { id: 'reservation-not-finalised', catches: [RESERVE], edits: [{ file: COMMON, from: "state: 'posted', sha256: outcome.sha256, clip_key: pick.clip_key, videoId: outcome.videoId || '', postedAt: nowIso,", to: "state: 'uploading', sha256: outcome.sha256, clip_key: pick.clip_key, videoId: outcome.videoId || '', postedAt: nowIso," }] },
+  { id: 'reservation-kept-after-definite-failure', catches: [MIXED], edits: [drop(COMMON, 'releaseYoutubeSha(outcome.sha256, pick, attempt);')] },
+  { id: 'ambiguous-alert-without-ledger', catches: [NOTFREE], edits: [{ file: COMMON, from: "const ledger = platform === 'youtube' && SHA_RE.test(String(sha)) ? ytLedgerFile(sha) : '';", to: "const ledger = '';" }] },
+  { id: 'manual-ledger-json-ignored', catches: [MANUAL], edits: [{ file: PREP_YT, from: "if (seen && (seen.state === 'posted' ||", to: "if (seen && (false ||" }] },
+  { id: 'syncthing-marker-ignored', catches: [SYNCM], edits: [{ file: PICK, from: 'if (found.length) {', to: 'if (false) {' }] },
+  { id: 'syncthing-marker-alert-every-run', catches: [SYNCM], edits: [{ file: PICK, from: "if (writeJsonExclusive(path.join(OWN_ROOT, `syncthing-marker-${today}.json`), { at: nowIso, found: list })) {", to: 'if (true) {' }] },
+  { id: 'syncthing-marker-in-volume-root-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[OWN_ROOT, '.ascendlore']]" }] },
+  { id: 'syncthing-marker-in-state-dir-ignored', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[DATA_ROOT, 'the volume root']]" }] },
+  { id: 'syncthing-marker-of-the-inbox-refused', catches: [SYNCM], edits: [{ file: PICK, from: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore']]", to: "[[DATA_ROOT, 'the volume root'], [OWN_ROOT, '.ascendlore'], [INBOX, 'the inbox']]" }] },
+  { id: 'scan-oldest-first-only', catches: [FAIR], edits: [{ file: PICK, from: '(rankOf(a) - rankOf(b)) || byAge(a, b)', to: 'byAge(a, b)' }] },
+  { id: 'scan-unsettled-ranked-last', catches: [FAIR], edits: [{ file: PICK, from: 'e.unsettled ? 1 : 2;', to: 'e.unsettled ? 2 : 1;' }] },
+  { id: 'scan-index-not-written', catches: [FAIR], edits: [{ file: PICK, from: 'if (JSON.stringify(next) !== JSON.stringify(indexJobs)) writeJsonAtomic(', to: 'if (false) writeJsonAtomic(' }] },
+  { id: 'scan-open-clips-not-flagged', catches: [FAIR], edits: [drop(PICK, "if (PLATFORMS.some((p) => ['due', 'wait', 'inflight'].includes(states[p].status))) unsettledJobs.add(m.job);")] },
 ];
