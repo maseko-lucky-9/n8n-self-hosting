@@ -30,7 +30,7 @@ function classify(r) {
 let result = null;
 try {
   result = await settle('youtube', prep, prep.yt_attempt, classify(res));
-  if (result.alertError) errors.push('YouTube alert: ' + result.alertError);
+  errors.push(...settleErrors(result));
 } catch (e) {
   errors.push('Record YouTube: ' + String((e && e.message) || e).slice(0, 160));
 }

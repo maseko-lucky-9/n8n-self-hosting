@@ -17,6 +17,25 @@ if (item.dryRun === true) {
   return [{ json: out }];
 }
 
+// The clip is read through ONE descriptor opened with O_NOFOLLOW (a planted symlink is refused),
+// after the job folder's realpath is confirmed to be inside the inbox; the size must still be
+// what Pick Due Clip saw. The folder is opened by its resolved path.
+function readClipSafely(it) {
+  const unsafe = (code_, why) => Object.assign(new Error(why), { unsafe: true, code_ });
+  const jobReal = fs.realpathSync(it.jobDir);
+  const inboxReal = fs.realpathSync(INBOX);
+  if (!jobReal.startsWith(inboxReal + path.sep)) throw unsafe('unsafe_clip', 'job folder outside the inbox');
+  let clip;
+  try {
+    clip = readFileNoFollow(path.join(jobReal, it.diskName));
+  } catch (e) {
+    throw unsafe('unsafe_clip', e.message);
+  }
+  if (!clip) throw new Error('clip vanished');
+  if (clip.st.size !== it.sizeBytes || clip.buf.length !== it.sizeBytes) throw unsafe('clip_changed', 'size differs from the pick');
+  return clip.buf;
+}
+
 const clean = (s) => String(s == null ? '' : s).replace(/[<>]/g, ''); // YouTube refuses angle brackets
 function youtubeText(it) {
   const title = Array.from(clean(it.title)).slice(0, YT_TITLE_MAX).join('').trim() || 'Ascendlore';
@@ -30,12 +49,16 @@ try {
   if (!claimAttempt('youtube', item, attempt)) return [{ json: out }]; // another run holds this attempt
   let binary;
   try {
-    const buffer = fs.readFileSync(path.join(item.jobDir, item.diskName));
-    binary = await helpers.prepareBinaryData(buffer, item.filename, 'video/mp4');
+    binary = await helpers.prepareBinaryData(readClipSafely(item), item.filename, 'video/mp4');
   } catch (e) {
-    const result = await settle('youtube', item, attempt, { kind: 'failed', code: 'read_failed' });
+    // A symlink, a non-regular file, a folder outside the inbox or a clip that changed since
+    // Pick Due Clip saw it can never succeed on retry: end YouTube for this clip at once.
+    const unsafe = e && (e.unsafe === true);
+    const result = await settle('youtube', item, attempt, {
+      kind: 'failed', code: unsafe ? e.code_ : 'read_failed', permanent: unsafe,
+    });
     out.results = { ...item.results, youtube: result };
-    if (result.alertError) out.errors.push('YouTube alert: ' + result.alertError);
+    out.errors.push(...settleErrors(result));
     return [{ json: out }];
   }
   const text = youtubeText(item);

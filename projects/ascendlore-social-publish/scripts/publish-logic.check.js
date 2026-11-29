@@ -67,9 +67,9 @@ s.check('a second run in the same slot picks nothing, whether the first run post
   const raced = h.makeRoot();
   h.addJob(raced, 'jobA', { rows: clips('01.mp4') });
   const fsImpl = Object.create(fs);
-  fsImpl.writeFileSync = (p, data, opts) => {
-    if (String(p).includes(`${path.sep}.slots${path.sep}`) && opts && opts.flag === 'wx') fs.writeFileSync(p, 'other run');
-    return fs.writeFileSync(p, data, opts);
+  fsImpl.openSync = (p, flags, mode) => {
+    if (String(p).includes(`${path.sep}.slots${path.sep}`) && (flags & fs.constants.O_EXCL)) fs.writeFileSync(p, 'other run');
+    return fs.openSync(p, flags, mode);
   };
   const lost = await run(raced, at(D1, '18:00'), { fsImpl });
   assert.equal(lost.error, null, 'a clean stand-down, not a crash');
@@ -206,7 +206,7 @@ s.check('platforms are independent: TikTok failing never blocks YouTube, and a d
   const r = await run(down, at(D1, '18:00'), { stubs: { youtube: ytFails }, telegramFails: true });
   assert.equal(r.calls.tiktok.length, 1, 'TikTok ran after the YouTube alert failed');
   assert.ok(claimsOf(down, 'jobA').includes('only.mp4.tiktok.posted.json'));
-  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*YouTube alert/);
+  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*youtube alert/);
   assert.doesNotMatch(String(r.error.message), /SECRET|token/);
 });
 
@@ -268,6 +268,85 @@ s.check('manifest columns are the fixed 13 and every one parses', async () => {
   const r = await run(root, at(D1, '18:00'), { live: false });
   assert.equal(r.calls.tiktok[0].clip_source, 'podcast');
   assert.equal(r.calls.tiktok[0].segment_origin, 'speaker');
+});
+
+s.check('a symlinked clip is never uploaded: refused at pick, and refused at read when swapped after the pick', async () => {
+  const secretOf = (root) => {
+    const f = path.join(path.dirname(root), 'secret.mp4');
+    fs.writeFileSync(f, 'S'.repeat(4096));
+    return f;
+  };
+  const clipOf = (root) => path.join(h.inboxOf(root), 'jobA', 'only.mp4');
+  const pickAndPrepare = async (root, swap) => {
+    const pick = await h.runNode(h.loadNode('pick-due-clip.jsCode.js', { root, live: true }), { now: at(D1, '18:00') });
+    swap();
+    const seen = [];
+    const out = await h.runNode(h.loadNode('prepare-youtube.jsCode.js', { root, live: true }), {
+      input: pick, now: at(D1, '18:00'),
+      helpers: { prepareBinaryData: async (buf) => { seen.push(buf.toString('utf8', 0, 8)); return {}; }, httpRequest: async () => ({}) },
+      env: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' },
+    });
+    return { out: out[0], seen };
+  };
+  // 1. Planted before the pick: Pick Due Clip never offers it.
+  const planted = h.makeRoot();
+  h.addJob(planted, 'jobA', { rows: clips('only.mp4') });
+  fs.rmSync(clipOf(planted));
+  fs.symlinkSync(secretOf(planted), clipOf(planted));
+  const first = await run(planted, at(D1, '18:00'));
+  assert.deepEqual(first.path, ['Pick Due Clip']);
+  assert.equal(first.calls.youtube.length + first.calls.tiktok.length, 0);
+  // 2. Swapped for a symlink after the pick: the read refuses it and YouTube ends for this clip.
+  const swapped = h.makeRoot();
+  h.addJob(swapped, 'jobA', { rows: clips('only.mp4') });
+  const a = await pickAndPrepare(swapped, () => { fs.rmSync(clipOf(swapped)); fs.symlinkSync(secretOf(swapped), clipOf(swapped)); });
+  assert.deepEqual(a.seen, [], 'the symlink target was never read');
+  assert.equal(a.out.json.ytRun, false);
+  assert.equal(a.out.json.results.youtube.code, 'unsafe_clip');
+  assert.equal(attemptOf(swapped, 'jobA', 'only.mp4', 'youtube', 1).permanent, true);
+  assert.equal((await run(swapped, at(D1, '20:00'))).calls.youtube.length, 0, 'not retried');
+  // 3. Replaced by a different regular file: refused too.
+  const grown = h.makeRoot();
+  h.addJob(grown, 'jobA', { rows: clips('only.mp4') });
+  const b = await pickAndPrepare(grown, () => { fs.rmSync(clipOf(grown)); fs.writeFileSync(clipOf(grown), 'G'.repeat(5000)); });
+  assert.deepEqual(b.seen, []);
+  assert.equal(b.out.json.results.youtube.code, 'clip_changed');
+  // 4. The job folder swapped for a symlink to a folder outside the inbox: nothing is read or written there.
+  const moved = h.makeRoot();
+  h.addJob(moved, 'jobA', { rows: clips('only.mp4') });
+  const elsewhere = path.join(path.dirname(moved), 'elsewhere');
+  const before = {};
+  const c = await pickAndPrepare(moved, () => {
+    fs.renameSync(path.join(h.inboxOf(moved), 'jobA'), elsewhere);
+    Object.assign(before, h.snapshot(elsewhere));
+    fs.symlinkSync(elsewhere, path.join(h.inboxOf(moved), 'jobA'));
+  });
+  assert.deepEqual(c.seen, []);
+  assert.equal(c.out.json.ytRun, false);
+  assert.ok(c.out.json.errors.length > 0);
+  assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the inbox');
+});
+
+s.check('a symlinked results log is refused: nothing is written through it, and both platforms still post', async () => {
+  const link = (root, target) => fs.symlinkSync(target, path.join(h.inboxOf(root), 'jobA', 'results.log.csv'));
+  const victimRoot = h.makeRoot();
+  h.addJob(victimRoot, 'jobA', { rows: clips('only.mp4') });
+  const victim = path.join(path.dirname(victimRoot), 'victim.txt');
+  fs.writeFileSync(victim, 'keep\n');
+  link(victimRoot, victim);
+  const r = await run(victimRoot, at(D1, '18:00'));
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'keep\n', 'the symlink target was written to');
+  assert.match(String(r.error && r.error.message), /Ascendlore publish: .*results log/);
+  assert.equal(r.calls.tiktok.length, 1, 'TikTok still ran');
+  assert.ok(claimsOf(victimRoot, 'jobA').includes('only.mp4.youtube.posted.json'));
+  assert.ok(claimsOf(victimRoot, 'jobA').includes('only.mp4.tiktok.posted.json'));
+  // A dangling symlink must not be created through either.
+  const dangling = h.makeRoot();
+  h.addJob(dangling, 'jobA', { rows: clips('only.mp4') });
+  const target = path.join(path.dirname(dangling), 'created-through-link.txt');
+  link(dangling, target);
+  await run(dangling, at(D1, '18:00'));
+  assert.equal(h.exists(target), false, 'a file was created through the dangling symlink');
 });
 
 s.check('state isolation: everything is written inside the ascendlore inbox root; a reelsmith-shaped sibling tree is untouched', async () => {

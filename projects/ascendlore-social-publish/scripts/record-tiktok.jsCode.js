@@ -66,7 +66,7 @@ try {
     result = { platform: 'tiktok', kind: 'dry_run', status: 'skipped', code: outcome.code };
   } else {
     result = await settle('tiktok', prep, prep.tt_attempt, outcome);
-    if (result.alertError) errors.push('TikTok alert: ' + result.alertError);
+    errors.push(...settleErrors(result));
   }
 } catch (e) {
   errors.push('Record TikTok: ' + String((e && e.message) || e).slice(0, 160));

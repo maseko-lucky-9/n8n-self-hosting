@@ -69,43 +69,106 @@ function lstatOrNull(p) {
   }
 }
 
-// lstat, never stat: a symlinked directory would redirect writes elsewhere.
-function ensureRealDir(p) {
-  fs.mkdirSync(p, { recursive: true });
-  const st = fs.lstatSync(p);
-  if (!st.isDirectory()) throw new Error('not a real directory: ' + p);
+// ---- file access inside the inbox -------------------------------------------------------
+// The inbox is a synced folder: anything in it can be planted, including symlinks. So a file
+// is never checked and then opened by path (a check-then-use race): it is opened once with
+// O_NOFOLLOW (a symlink as the last component is refused) and every check runs on the open
+// descriptor. O_NONBLOCK keeps a planted FIFO from hanging the open. Directories: the parent
+// of one we create or use must resolve (realpath) inside DATA_ROOT. `fs` here is node's real
+// fs module (the task runner returns it for the allowed builtin), so fs.constants is there.
+const NOFOLLOW = fs.constants.O_NOFOLLOW;
+if (typeof NOFOLLOW !== 'number') throw new Error('this platform has no O_NOFOLLOW; refusing to touch the inbox');
+const SYMLINK_CODES = ['ELOOP', 'EMLINK']; // what an O_NOFOLLOW open of a symlink raises (Linux / BSD)
+
+function assertInsideRoot(dir) {
+  const real = fs.realpathSync(dir);
+  const root = fs.realpathSync(DATA_ROOT);
+  if (real !== root && !real.startsWith(root + path.sep)) throw new Error('outside the data root: ' + path.basename(dir));
+  return real;
 }
 
-function readJson(file) { // -> {data|null, mtimeMs}; a half-written file reads as data null
-  const st = lstatOrNull(file);
-  if (!st || !st.isFile()) return { data: null, mtimeMs: null };
+// lstat the directory itself, and its parent must resolve inside the root (never mkdir first
+// and check after: that would already have created it elsewhere).
+function ensureRealDir(p) {
+  assertInsideRoot(path.dirname(p));
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { data: data && typeof data === 'object' ? data : null, mtimeMs: st.mtimeMs };
+    fs.mkdirSync(p);
   } catch (e) {
-    return { data: null, mtimeMs: st.mtimeMs };
+    if (!e || e.code !== 'EEXIST') throw e;
+  }
+  const st = fs.lstatSync(p);
+  if (!st.isDirectory()) throw new Error('not a real directory: ' + path.basename(p));
+  assertInsideRoot(p);
+}
+
+// -> {buf, st} read through one O_NOFOLLOW descriptor, or null when the file is absent.
+// Throws for a symlink or anything that is not a regular file (the message names no path).
+function readFileNoFollow(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    if (e && SYMLINK_CODES.includes(e.code)) throw new Error('symlink refused: ' + path.basename(file));
+    throw e;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error('not a regular file: ' + path.basename(file));
+    return { buf: fs.readFileSync(fd), st };
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
-// A fresh tmp file (O_EXCL, so a planted symlink is never followed), then rename over the target.
+function readJson(file) { // -> {data|null, mtimeMs}; a half-written, absent or symlinked file reads as data null
+  let r = null;
+  try {
+    r = readFileNoFollow(file);
+  } catch (e) {
+    const st = lstatOrNull(file);
+    return { data: null, mtimeMs: st ? st.mtimeMs : null };
+  }
+  if (!r) return { data: null, mtimeMs: null };
+  try {
+    const data = JSON.parse(r.buf.toString('utf8'));
+    return { data: data && typeof data === 'object' ? data : null, mtimeMs: r.st.mtimeMs };
+  } catch (e) {
+    return { data: null, mtimeMs: r.st.mtimeMs };
+  }
+}
+
+// Create a new file (O_EXCL|O_NOFOLLOW), write through the descriptor. false: it already exists.
+function writeNewFile(file, text) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o644);
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    throw e;
+  }
+  try {
+    fs.writeSync(fd, text);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return true;
+}
+
+// A fresh tmp file, then rename over the target (rename replaces a planted symlink at the
+// target; it never writes through it).
 function writeJsonAtomic(file, obj) {
   const dir = path.dirname(file);
   ensureRealDir(dir);
   const tmp = path.join(dir, `.tmp-${execId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)}-${nowMs}-${Math.random().toString(36).slice(2, 8)}`);
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx' });
+  if (!writeNewFile(tmp, JSON.stringify(obj, null, 2) + '\n')) throw new Error('temp file exists: ' + path.basename(tmp));
   fs.renameSync(tmp, file);
 }
 
 // O_EXCL create: true when this call created the file, false when it already existed.
 function writeJsonExclusive(file, obj) {
   ensureRealDir(path.dirname(file));
-  try {
-    fs.writeFileSync(file, JSON.stringify(obj) + '\n', { flag: 'wx' });
-    return true;
-  } catch (e) {
-    if (e && e.code === 'EEXIST') return false;
-    throw e;
-  }
+  return writeNewFile(file, JSON.stringify(obj) + '\n');
 }
 
 // RFC 4180: quoted fields may hold commas, doubled quotes and newlines.
@@ -262,7 +325,9 @@ function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null w
   if (!manifestPath || path.dirname(manifestPath) !== jobDir) return null;
   const st = lstatOrNull(manifestPath);
   if (!st || !st.isFile()) return null;
-  const { rows } = parseCsv(fs.readFileSync(manifestPath, 'utf8'));
+  const manifest = readFileNoFollow(manifestPath);
+  if (!manifest) return null;
+  const { rows } = parseCsv(manifest.buf.toString('utf8'));
   const names = claimNames(jobDir);
   const done = rows.every((r) => {
     try {
@@ -273,12 +338,7 @@ function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null w
   });
   if (!done) return null;
   const processed = path.join(jobDir, 'processed');
-  try {
-    fs.mkdirSync(processed);
-  } catch (e) {
-    if (!e || e.code !== 'EEXIST') throw e;
-  }
-  if (!fs.lstatSync(processed).isDirectory()) throw new Error('processed/ is not a real directory');
+  ensureRealDir(processed);
   const dest = path.join(processed, `manifest-${nowIso.replace(/[:.]/g, '-')}.csv`);
   fs.renameSync(manifestPath, dest);
   return dest;
@@ -334,23 +394,26 @@ function csvEscape(v) {
 }
 
 function appendResultRow(jobDir, cells) {
-  const st = lstatOrNull(jobDir);
-  if (!st || !st.isDirectory()) throw new Error('not a real directory: ' + jobDir);
+  assertInsideRoot(jobDir);
   const logPath = path.join(jobDir, 'results.log.csv');
+  writeNewFile(logPath, HEADER); // false when it exists: the header is written once
+  // One descriptor: O_NOFOLLOW refuses a symlinked log, fstat confirms a regular file, and
+  // the row goes through that same descriptor.
+  const fd = fs.openSync(logPath, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o644);
   try {
-    fs.writeFileSync(logPath, HEADER, { flag: 'wx' });
-  } catch (e) {
-    if (!e || e.code !== 'EEXIST') throw e;
+    if (!fs.fstatSync(fd).isFile()) throw new Error('results.log.csv is not a regular file');
+    fs.writeSync(fd, cells.map(csvEscape).join(',') + '\n');
+  } finally {
+    fs.closeSync(fd);
   }
-  if (!fs.lstatSync(logPath).isFile()) throw new Error('results.log.csv is not a regular file');
-  fs.appendFileSync(logPath, cells.map(csvEscape).join(',') + '\n');
 }
 
 // outcome: {kind: 'posted'|'failed'|'ambiguous', code, permanent?, videoId?}
 // The posted record is written first: it is what stops a re-run, so it must land even if
 // everything after it fails. A failed Telegram send is returned, never thrown: the other
 // platform still has to run (Finalize fails the execution at the very end).
-// -> {platform, kind, status, code, alerted, alertError}
+// A results-log problem is returned as logError, not thrown, for the same reason.
+// -> {platform, kind, status, code, alerted, alertError, logError}
 async function settle(platform, pick, attempt, outcome) {
   const attemptFile = recordFile(pick.jobDir, pick.filename, platform, `attempt-${attempt}`);
   const prior = readJson(attemptFile).data || { n: attempt, startedAt: nowIso, execId, clip_key: pick.clip_key };
@@ -367,15 +430,20 @@ async function settle(platform, pick, attempt, outcome) {
   };
   writeJsonAtomic(attemptFile, decided);
   const state = platformState(claimNames(pick.jobDir), pick.jobDir, pick.filename, platform);
-  appendResultRow(pick.jobDir, [
-    nowIso, pick.filename, pick.title,
-    '', '',
-    platform === 'youtube' ? (outcome.videoId || '') : '',
-    platform === 'youtube' ? outcome.kind : '',
-    outcome.kind === 'posted' ? '' : code,
-    platform === 'tiktok' ? outcome.kind : '',
-  ]);
-  const summary = { platform, kind: outcome.kind, status: state.status, code, attempt, alerted: false, alertError: '' };
+  let logError = '';
+  try {
+    appendResultRow(pick.jobDir, [
+      nowIso, pick.filename, pick.title,
+      '', '',
+      platform === 'youtube' ? (outcome.videoId || '') : '',
+      platform === 'youtube' ? outcome.kind : '',
+      outcome.kind === 'posted' ? '' : code,
+      platform === 'tiktok' ? outcome.kind : '',
+    ]);
+  } catch (e) {
+    logError = 'results log: ' + String((e && (e.code || e.message)) || e).slice(0, 80);
+  }
+  const summary = { platform, kind: outcome.kind, status: state.status, code, attempt, alerted: false, alertError: '', logError };
   const line = `\nfile: ${pick.filename}\ncode: ${code}`;
   try {
     if (outcome.kind === 'ambiguous') {
@@ -393,3 +461,6 @@ async function settle(platform, pick, attempt, outcome) {
   }
   return summary;
 }
+
+// Problems settle() carried instead of throwing, for the Record nodes to put on the item.
+const settleErrors = (r) => [r.alertError && `${r.platform} alert: ${r.alertError}`, r.logError && `${r.platform} ${r.logError}`].filter(Boolean);

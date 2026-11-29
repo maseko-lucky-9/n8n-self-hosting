@@ -15,6 +15,8 @@ const EXCL = 'overlapping runs cannot start the same attempt';
 const DRY = 'dry run: nothing is recorded';
 const TEXT = 'YouTube gets the manifest title';
 const ISO = 'state isolation';
+const CLIP = 'a symlinked clip is never uploaded';
+const LOG = 'a symlinked results log is refused';
 
 const PICK = 'pick-due-clip.jsCode.js';
 const COMMON = 'common.jsCode.js';
@@ -45,4 +47,14 @@ module.exports = [
   { id: 'source-credit-dropped', catches: [TEXT], edits: [{ file: 'prepare-youtube.jsCode.js', from: '[body, credit].filter(Boolean)', to: '[body].filter(Boolean)' }] },
   { id: 'slot-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const SLOT_DIR = path.join(DATA_ROOT, '.slots');", to: "const SLOT_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.slots');" }] },
   { id: 'state-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const STATE_DIR = path.join(DATA_ROOT, '.state');", to: "const STATE_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.state');" }] },
+  { id: 'clip-open-follows-symlinks', catches: [CLIP], edits: [{ file: COMMON, from: 'fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK', to: 'fs.constants.O_RDONLY | fs.constants.O_NONBLOCK' }] },
+  { id: 'clip-size-not-checked', catches: [CLIP], edits: [{ file: 'prepare-youtube.jsCode.js', from: 'if (clip.st.size !== it.sizeBytes || clip.buf.length !== it.sizeBytes) throw', to: 'if (false) throw' }] },
+  {
+    id: 'job-folder-containment-skipped', catches: [CLIP],
+    edits: [
+      { file: 'prepare-youtube.jsCode.js', from: 'if (!jobReal.startsWith(inboxReal + path.sep)) throw unsafe(', to: 'if (false) throw unsafe(' },
+      { file: COMMON, from: "if (real !== root && !real.startsWith(root + path.sep)) throw new Error('outside", to: "if (false) throw new Error('outside" },
+    ],
+  },
+  { id: 'results-log-follows-symlinks', catches: [LOG], edits: [{ file: COMMON, from: 'fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o644', to: 'fs.constants.O_APPEND | fs.constants.O_CREAT, 0o644' }] },
 ];

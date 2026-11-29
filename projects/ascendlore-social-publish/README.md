@@ -88,6 +88,19 @@ printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.abandoned.json"
 For TikTok resolve the sidecar ledger first (`make ledger-resolve KEY='<job>/<clip>' OUTCOME=posted`
 or `not_posted` in `tiktok-sidecar`).
 
+## File access (the inbox is a synced folder, so anything in it can be planted)
+
+Files are never checked and then opened by path. Every read and write inside the inbox opens the
+file once with `O_NOFOLLOW` (a symlink as the last component is refused; `O_NONBLOCK` stops a
+planted FIFO from hanging the open) and checks the open descriptor: manifests, attempt/posted
+records and the clip are read through it, the results log is appended through it
+(`O_APPEND|O_CREAT|O_NOFOLLOW`, then `fstat`), new files are created with `O_EXCL|O_NOFOLLOW`.
+Directories the code creates or uses must have a parent that resolves (realpath) inside
+`/data/ascendlore-inbox`. The YouTube clip read also requires the job folder's realpath to be
+inside the inbox and the size to equal what Pick Due Clip saw; a violation ends YouTube for that
+clip at once (`unsafe_clip` / `clip_changed`) with an alert. A symlinked results log is reported
+on Finalize but does not stop either platform. The TikTok clip is read by the sidecar, not n8n.
+
 ## Manifest columns (fixed)
 
 `filename, title, duration_seconds, file_size_mb, description, hashtags, export_path,
@@ -103,8 +116,8 @@ account is expected to run with `provenance_mode: off`). The rest are read and i
 
 ```bash
 cd projects/ascendlore-social-publish/scripts
-node publish-logic.check.js   # 14 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 18 ways in memory; each must turn a check red
+node publish-logic.check.js   # 16 checks; exit 0 on pass
+node mutation-check.js        # breaks the logic 22 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 
@@ -115,7 +128,7 @@ run in the same slot picks nothing (and a lost slot race stands down), TikTok po
 failed leaves the clip unarchived with only YouTube retried, 3 failed attempts stop retries,
 ambiguous (explicit and interrupted) never retried and alerted once, a posted record stops a
 re-run, independence (dead Telegram, failing TikTok), exclusive attempt claims, dry run, YouTube
-title/description/credit, the fixed manifest columns, path isolation (everything lands in
+title/description/credit, symlinked clip and results log refused, the fixed manifest columns, path isolation (everything lands in
 the ascendlore root, a reelsmith-shaped sibling tree is untouched), and the workflow contract (Contract v1 fields, account, YouTube node, credential
 placeholder, drift, repo disclosure sweep).
 
@@ -170,6 +183,10 @@ Marked so on purpose; none was confirmed against the live system or the n8n 2.39
   `--max-old-space-size=768`) and RPC size are untested. The Read/Write Files node was rejected:
   n8n 2.x restricts it to `~/.n8n-files` unless `N8N_RESTRICT_FILE_ACCESS_TO` is set (unset here).
 - `Intl` and `Date` inside the Code-node sandbox (V8 builtins; no luxon is used).
+- `fs.openSync` / `fs.constants.O_NOFOLLOW` in the deployed Code node: in the n8n task runner 2.22.3
+  source `require('fs')` returns node's real `fs` module (the allowlist is by module name,
+  `NODE_FUNCTION_ALLOW_BUILTIN=fs`, the same allowance reelsmith relies on), so they are there. The
+  2.39.8 source was not read. The prelude throws at start if `O_NOFOLLOW` is missing.
 - Classification of a YouTube failure as definite vs ambiguous is a regex on the error message
   (connect errors definite; timeout/reset ambiguous; anything else definite).
 - The sidecar side: `account=ascendlore` accepted, clip read at `<account inbox>/<job>/<file>`,

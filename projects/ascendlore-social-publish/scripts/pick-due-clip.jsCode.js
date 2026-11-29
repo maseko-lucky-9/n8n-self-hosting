@@ -69,7 +69,9 @@ const ambiguousToHandle = [];
 for (const m of manifests) {
   let parsed;
   try {
-    parsed = parseCsv(fs.readFileSync(m.manifestPath, 'utf8'));
+    const manifest = readFileNoFollow(m.manifestPath); // one O_NOFOLLOW descriptor; a symlink is refused
+    if (!manifest) continue;
+    parsed = parseCsv(manifest.buf.toString('utf8'));
   } catch (e) {
     errors.push(m.job + ': ' + String((e && e.message) || e).slice(0, 120));
     continue;
