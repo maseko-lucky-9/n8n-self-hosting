@@ -103,7 +103,10 @@ function ensureRealDir(p) {
 
 // -> {buf, st} read through one O_NOFOLLOW descriptor, or null when the file is absent.
 // Throws for a symlink or anything that is not a regular file (the message names no path).
-function readFileNoFollow(file) {
+// The size is fstat'ed BEFORE anything is allocated or read: over maxBytes (tooLarge), or not
+// equal to expectSize when given (sizeMismatch), is refused unread; then exactly that many
+// bytes are read into a buffer of that size (a file that shrank meanwhile is a sizeMismatch).
+function readFileNoFollow(file, { expectSize, maxBytes = 8 * 1048576 } = {}) {
   let fd;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -115,7 +118,17 @@ function readFileNoFollow(file) {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Error('not a regular file: ' + path.basename(file));
-    return { buf: fs.readFileSync(fd), st };
+    if (st.size > maxBytes) throw Object.assign(new Error('too large: ' + path.basename(file)), { tooLarge: true });
+    if (expectSize !== undefined && st.size !== expectSize) throw Object.assign(new Error('size differs: ' + path.basename(file)), { sizeMismatch: true });
+    const buf = Buffer.allocUnsafe(st.size);
+    let got = 0;
+    while (got < buf.length) {
+      const n = fs.readSync(fd, buf, got, buf.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    if (got !== buf.length) throw Object.assign(new Error('size differs: ' + path.basename(file)), { sizeMismatch: true });
+    return { buf, st };
   } finally {
     fs.closeSync(fd);
   }

@@ -18,8 +18,8 @@ if (item.dryRun === true) {
 }
 
 // The clip is read through ONE descriptor opened with O_NOFOLLOW (a planted symlink is refused),
-// after the job folder's realpath is confirmed to be inside the inbox; the size must still be
-// what Pick Due Clip saw. The folder is opened by its resolved path.
+// after the job folder's realpath is confirmed to be inside the inbox; the size is compared with
+// what Pick Due Clip saw BEFORE any byte is read or allocated. The folder is opened by its resolved path.
 function readClipSafely(it) {
   const unsafe = (code_, why) => Object.assign(new Error(why), { unsafe: true, code_ });
   const jobReal = fs.realpathSync(it.jobDir);
@@ -27,12 +27,11 @@ function readClipSafely(it) {
   if (!jobReal.startsWith(inboxReal + path.sep)) throw unsafe('unsafe_clip', 'job folder outside the inbox');
   let clip;
   try {
-    clip = readFileNoFollow(path.join(jobReal, it.diskName));
+    clip = readFileNoFollow(path.join(jobReal, it.diskName), { expectSize: it.sizeBytes, maxBytes: MAX_CLIP_MB * 1048576 });
   } catch (e) {
-    throw unsafe('unsafe_clip', e.message);
+    throw unsafe(e.sizeMismatch || e.tooLarge ? 'clip_changed' : 'unsafe_clip', e.message);
   }
   if (!clip) throw new Error('clip vanished');
-  if (clip.st.size !== it.sizeBytes || clip.buf.length !== it.sizeBytes) throw unsafe('clip_changed', 'size differs from the pick');
   return clip.buf;
 }
 

@@ -97,7 +97,9 @@ records and the clip are read through it, the results log is appended through it
 (`O_APPEND|O_CREAT|O_NOFOLLOW`, then `fstat`), new files are created with `O_EXCL|O_NOFOLLOW`.
 Directories the code creates or uses must have a parent that resolves (realpath) inside
 `/data/ascendlore-inbox`. The YouTube clip read also requires the job folder's realpath to be
-inside the inbox and the size to equal what Pick Due Clip saw; a violation ends YouTube for that
+inside the inbox, and the descriptor's size (fstat, before any byte is allocated or read) to equal
+what Pick Due Clip saw and stay under 200 MiB, then exactly that many bytes are read (other files
+are capped at 8 MiB); a violation ends YouTube for that
 clip at once (`unsafe_clip` / `clip_changed`) with an alert. A symlinked results log is reported
 on Finalize but does not stop either platform. The TikTok clip is read by the sidecar, not n8n.
 
@@ -117,7 +119,7 @@ account is expected to run with `provenance_mode: off`). The rest are read and i
 ```bash
 cd projects/ascendlore-social-publish/scripts
 node publish-logic.check.js   # 16 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 22 ways in memory; each must turn a check red
+node mutation-check.js        # breaks the logic 24 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 

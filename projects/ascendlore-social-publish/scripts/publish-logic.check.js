@@ -28,6 +28,18 @@ const manifestOf = (root, job) => path.join(h.inboxOf(root), job, 'manifest.csv'
 const processedOf = (root, job) => h.listDir(path.join(h.inboxOf(root), job, 'processed'));
 const attemptOf = (root, job, clip, platform, n) => h.readJson(path.join(h.inboxOf(root), job, '.claims', `${clip}.${platform}.attempt-${n}.json`));
 
+// Counts the bytes-reading calls made on any descriptor opened for a file with this name.
+function readSpy(name) {
+  const reads = { n: 0 };
+  const fds = new Map();
+  const fsImpl = Object.create(fs);
+  fsImpl.openSync = (p, ...a) => { const fd = fs.openSync(p, ...a); if (path.basename(String(p)) === name) fds.set(fd, p); return fd; };
+  fsImpl.closeSync = (fd) => { fds.delete(fd); return fs.closeSync(fd); }; // fd numbers are reused
+  fsImpl.readSync = (fd, ...a) => { if (fds.has(fd)) reads.n++; return fs.readSync(fd, ...a); };
+  fsImpl.readFileSync = (p, ...a) => { if (fds.has(p) || (typeof p === 'string' && path.basename(p) === name)) reads.n++; return fs.readFileSync(p, ...a); };
+  return { fsImpl, reads };
+}
+
 s.check('one due clip is picked per slot: nothing before the slot, one clip at 18:00, the next one tomorrow', async () => {
   const root = h.makeRoot();
   h.addJob(root, 'jobA', { rows: clips('01.mp4', '02.mp4', '03.mp4') });
@@ -277,7 +289,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
     return f;
   };
   const clipOf = (root) => path.join(h.inboxOf(root), 'jobA', 'only.mp4');
-  const pickAndPrepare = async (root, swap) => {
+  const pickAndPrepare = async (root, swap, fsImpl) => {
     const pick = await h.runNode(h.loadNode('pick-due-clip.jsCode.js', { root, live: true }), { now: at(D1, '18:00') });
     swap();
     const seen = [];
@@ -285,6 +297,7 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
       input: pick, now: at(D1, '18:00'),
       helpers: { prepareBinaryData: async (buf) => { seen.push(buf.toString('utf8', 0, 8)); return {}; }, httpRequest: async () => ({}) },
       env: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' },
+      fsImpl,
     });
     return { out: out[0], seen };
   };
@@ -325,6 +338,23 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
   assert.equal(c.out.json.ytRun, false);
   assert.ok(c.out.json.errors.length > 0);
   assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the inbox');
+  // 5. Swapped for a file far over the limit (sparse, 300 MiB): refused on its fstat size, not one byte read.
+  const huge = h.makeRoot();
+  h.addJob(huge, 'jobA', { rows: clips('only.mp4') });
+  const spy = readSpy('only.mp4');
+  const d = await pickAndPrepare(huge, () => { fs.rmSync(clipOf(huge)); fs.writeFileSync(clipOf(huge), ''); fs.truncateSync(clipOf(huge), 300 * 1048576); }, spy.fsImpl);
+  assert.deepEqual(d.seen, []);
+  assert.equal(d.out.json.results.youtube.code, 'clip_changed');
+  assert.equal(spy.reads.n, 0, 'the oversized clip was read');
+  // 6. A manifest over the 8 MiB cap is refused unread, too.
+  const bigManifest = h.makeRoot();
+  const { manifestPath } = h.addJob(bigManifest, 'jobA', { rows: clips('only.mp4') });
+  fs.truncateSync(manifestPath, 9 * 1048576);
+  const spy2 = readSpy('manifest.csv');
+  const m = await run(bigManifest, at(D1, '18:00'), { fsImpl: spy2.fsImpl });
+  assert.match(String(m.error && m.error.message), /too large/);
+  assert.equal(spy2.reads.n, 0, 'the oversized manifest was read');
+  assert.equal(m.calls.youtube.length + m.calls.tiktok.length, 0);
 });
 
 s.check('a symlinked results log is refused: nothing is written through it, and both platforms still post', async () => {

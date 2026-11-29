@@ -57,4 +57,12 @@ module.exports = [
     ],
   },
   { id: 'results-log-follows-symlinks', catches: [LOG], edits: [{ file: COMMON, from: 'fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o644', to: 'fs.constants.O_APPEND | fs.constants.O_CREAT, 0o644' }] },
+  {
+    id: 'clip-size-compared-after-read', catches: [CLIP],
+    edits: [{ file: COMMON, from: "if (expectSize !== undefined && st.size !== expectSize) throw Object.assign(new Error('size differs: ' + path.basename(file)), { sizeMismatch: true });", to: '' }],
+  },
+  {
+    id: 'text-size-cap-removed', catches: [CLIP],
+    edits: [{ file: COMMON, from: "if (st.size > maxBytes) throw Object.assign(new Error('too large: ' + path.basename(file)), { tooLarge: true });", to: '' }],
+  },
 ];
