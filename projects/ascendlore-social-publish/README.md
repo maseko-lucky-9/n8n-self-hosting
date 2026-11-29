@@ -32,32 +32,34 @@ it is the revenue platform and the sidecar upload can take minutes.
 - **Pick Due Clip** picks at most one clip: first a retry (below), otherwise once a day the oldest
   clip nobody has attempted. Archives finished manifests. Work per run is bounded: at most 100
   manifests (oldest first), 500 rows of one and 5000 rows in all; what is left over is named in
-  `.state/notices.json`. A folder in the inbox that cannot be a job (a name outside letters, digits,
+  `.ascendlore/state/notices.json`. A folder in the inbox that cannot be a job (a name outside letters, digits,
   `_` and `-`, over 64 characters, or a symlink) gets one Telegram notice, once per name.
 - **Slot:** `SLOTS = ['18:00']` SAST, one post a day. A run takes the slot when it is at or after
   18:00, before 21:00, the slot has no marker today, and a clip is waiting (no clip, no marker, so
-  a late clip can still use today's slot). The marker `.slots/<day>-0.json` is created
+  a late clip can still use today's slot). The marker `.ascendlore/slots/<day>-0.json` is created
   exclusively: of two overlapping runs only one gets it. Never reorder or retime `SLOTS`; append.
 - **Dry run** (`DRY_RUN = true`, the committed default): no slot, no records, YouTube skipped (the
   API has no dry run), the sidecar is sent `dry_run=true`.
 - **Finalize** archives `manifest.csv` into `processed/` once every row is done.
 
-## State (same flat layout as reelsmith, inside the ascendlore PVC root)
+## State (one shared volume with reelsmith, ascendlore keeps to two folders of it)
 
-Isolation from reelsmith comes from the separate root: `/data/ascendlore-inbox` here,
-`/data/reelsmith-inbox` there. Syncthing syncs only the inner `ascendlore-inbox` folder, so
-**nothing in the synced folder influences whether a clip counts as started, posted, exhausted or
-due**: all of that is kept beside it. The synced folder supplies only the manifest and the clips.
+n8n sees ONE volume for both channels: the Syncthing PVC `syncthing-reelsmith-pvc` at
+`/data/reelsmith-inbox`. Its root already holds reelsmith's synced folder `reelsmith-inbox/` and its
+flat `.slots/` and `.state/`. Ascendlore adds exactly two siblings and never reads or writes
+anything else there (a check plants reelsmith's real layout and requires it untouched):
+`ascendlore-inbox/` (the Syncthing folder, the sidecar's account inbox) and `.ascendlore/` (all
+state). Nothing in the synced folder influences whether a clip counts as started, posted,
+exhausted or due: the synced folder supplies only the manifest and the clips.
 
-| What | Where |
+| What | Where (under `/data/reelsmith-inbox`) |
 | --- | --- |
-| PVC root | `/data/ascendlore-inbox` |
-| Inbox (Syncthing folder; the sidecar's account inbox) | `.../ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
-| Slot markers | `.slots/<day>-<i>.json` |
-| Per clip, per platform | `.state/clips/<job>/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json`, `.deferred.json` |
-| YouTube posted ledger | `.state/youtube-posted/<sha256>.json` (clip_key, video id) |
-| Result rows | `.state/results/<job>.log.csv` (same columns as reelsmith) |
-| Notices, reported folders | `.state/notices.json`, `.state/skipped-folders.json` |
+| Inbox (Syncthing folder; the sidecar's account inbox) | `ascendlore-inbox/<job>/{*.mp4, manifest.csv}` (flat; no group folders) |
+| Slot markers | `.ascendlore/slots/<day>-<i>.json` |
+| Per clip, per platform | `.ascendlore/state/clips/<job>/<clip>.<platform>.attempt-<n>.json`, `.posted.json`, `.abandoned.json`, `.deferred.json` |
+| YouTube posted ledger | `.ascendlore/state/youtube-posted/<sha256>.json` (clip_key, video id) |
+| Result rows | `.ascendlore/state/results/<job>.log.csv` (same columns as reelsmith) |
+| Notices, reported folders | `.ascendlore/state/notices.json`, `.ascendlore/state/skipped-folders.json` |
 
 `<platform>` is `youtube` or `tiktok`. An **attempt** record is written (O_EXCL) before the upload
 and rewritten with the outcome after it; the **posted** record is written after the platform
@@ -97,7 +99,7 @@ One Telegram alert says so, with the three ways to resolve it by hand. Check the
 then in the n8n worker pod (`<job>` and `<clip>` are in the alert):
 
 ```bash
-C='/data/ascendlore-inbox/.state/clips/<job>'
+C='/data/reelsmith-inbox/.ascendlore/state/clips/<job>'
 # it IS live: record it as posted
 printf '{"resolvedBy":"owner"}\n' > "$C/<clip>.youtube.posted.json"
 # it is NOT live and may be retried: delete that attempt's record
@@ -118,8 +120,10 @@ Files are never checked and then opened by path. Every read and write opens the 
 hanging the open) and checks the open descriptor: manifests, state records and the clip are read
 through it, the results log is appended through it (`O_APPEND|O_CREAT|O_NOFOLLOW`, then `fstat`),
 new files are created with `O_EXCL|O_NOFOLLOW`. Directories the code creates or uses must have a
-parent that resolves (realpath) inside `/data/ascendlore-inbox`. The YouTube clip read also requires
-the job folder's realpath to be inside the inbox, on Linux the descriptor's own real path
+parent that resolves (realpath) inside the ascendlore folder it belongs to (`.ascendlore` for state,
+`ascendlore-inbox` for `processed/`): being inside the PVC root is not enough, it is reelsmith's too. The YouTube clip read also requires
+the job folder's realpath to be inside `ascendlore-inbox` (a clip under `reelsmith-inbox`, on the same
+volume, is refused), on Linux the descriptor's own real path
 (`/proc/self/fd/<fd>`) to be under the real inbox (skipped where `/proc` is absent, e.g. a Mac), and
 the descriptor's size (fstat, before any byte is allocated or read) to equal what Pick Due Clip saw
 and stay under **150 MiB**; then exactly that many bytes are read (other files are capped at 8 MiB).
@@ -154,7 +158,7 @@ written; the account is expected to run with `provenance_mode: off`). The rest a
 ```bash
 cd projects/ascendlore-social-publish/scripts
 node publish-logic.check.js   # 32 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 62 ways in memory; each must turn a check red
+node mutation-check.js        # breaks the logic 64 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 
@@ -195,26 +199,25 @@ the placeholder. Its selfcheck was not ported.
 
 ## Go-live prerequisites (infrastructure outside this project; none is done)
 
-1. **PVC and mount.** The PVC `syncthing-ascendlore-pvc` (a copy of reelsmith's
-   `pvc-reelsmith-inbox.yaml`) and the mount of it at `/data/ascendlore-inbox` on the n8n main and
-   worker pods. The exact values-live.yaml change is in `manifests/PROPOSED-values-live.diff` (not
-   applied; `git apply --check` passes). Without the mount the state would sit on the container's
-   own disk and a restart would forget every slot and attempt. Safety Gate: show the diff, get the
-   owner's confirmation, merge by PR, sync the `n8n-live` app by hand.
+1. **No PVC and no n8n mount to add.** n8n already mounts the Syncthing PVC root at
+   `/data/reelsmith-inbox` (`helm/n8n-application/values-live.yaml`, `extraVolumes` /
+   `extraVolumeMounts`, both pods), and ascendlore uses that mount: no `values-live.yaml` change.
 2. **Mac side.** `~/SyncthingShares/ascendlore-inbox` as a Send Only folder, with a `.stignore` of
    `*.tmp`, `.DS_Store`, `processed/`.
-3. **Cluster Syncthing.** The folder `ascendlore-inbox` as Receive Only, its path being the inner
-   `ascendlore-inbox` directory of the new PVC (so `.slots` and `.state` sit beside it, unsynced).
+3. **Cluster Syncthing.** The folder `ascendlore-inbox` as Receive Only, on the existing volume at
+   `/var/syncthing/ascendlore-inbox` (the Syncthing pod's `/var/syncthing` is the PVC root, which is
+   `/data/reelsmith-inbox` for n8n: `ascendlore-inbox/` is a sibling of `reelsmith-inbox/`).
    Never click "Revert Local Changes" there.
-4. **Cluster-side `.stignore`** for that folder, before any clip is processed (a name that is
-   ignored cannot be synced in from the Mac, so a planted `.claims` or `results.log.csv` never
-   arrives):
+4. **Cluster-side `.stignore`** for that folder. Defence in depth only: posting state no longer
+   depends on it (state is under `.ascendlore/`, outside the synced folder, and the synced folder
+   cannot change a clip's status), but a name that is ignored cannot be synced in from the Mac, so a
+   planted `.claims` or `results.log.csv` never arrives at all:
    ```bash
    printf '%s\n' processed .claims results.log.csv \
      | ssh homelab 'microk8s kubectl -n n8n-live exec -i deploy/syncthing -- sh -c "cat > /var/syncthing/ascendlore-inbox/.stignore"'
    ```
-   The command and path are from `ai-market/ascendlore/docs/runbooks/add-tiktok-account.md`; the
-   folder path has not been checked against the real Syncthing deployment [UNVERIFIED].
+   The command is from `ai-market/ascendlore/docs/runbooks/add-tiktok-account.md`; it has not been
+   run against the live Syncthing pod [UNVERIFIED].
 5. **Sidecar.** The `ascendlore` entry in `accounts.yaml` with its inbox on the same folder,
    `POSTING_ENABLED` still `false` for the first dry runs.
 6. Import the JSON (`scripts/import-workflows.sh`), attach the YouTube credential, then
@@ -258,13 +261,15 @@ Marked so on purpose; none was confirmed against the live system or the n8n 2.39
   for a live request). Whether the deployed sidecar says the same is unknown.
 - Whether `saveDataErrorExecution: none` would hide failures from the watchdog (so it stays `all`).
 - The architecture doc and `runbooks/add-tiktok-account.md` name per-account `.slots/<account>/` and
-  `.state/<account>/`; this project uses reelsmith's flat layout inside its own root instead, so
-  those two docs disagree with the code.
+  `.state/<account>/` (and a `/data/<account>-inbox` mount); this project keeps everything under
+  `.ascendlore/` on reelsmith's volume instead, so those two docs disagree with the code.
 - The refresh-token rule for an OAuth consent screen in "Testing" (carried from the ADR).
 
 ## Decisions made here (not in the design docs)
 
-- State paths mirror reelsmith's flat layout inside the ascendlore root.
+- Ascendlore shares reelsmith's volume (the sidecar's account inbox is the subPath `ascendlore-inbox` of
+  the same PVC) and keeps all of its state under one folder, `.ascendlore/`, that cannot collide with
+  reelsmith's flat `.slots/`, `.state/` and result logs.
 - Slot 18:00 SAST; cron and retry window 12:00-20:45.
 - Retries are not slot-bound and wait 60 minutes; a failure does not release the slot (the
   architecture text says "slot released, retried at a later slot"). Releasing it would burn a new

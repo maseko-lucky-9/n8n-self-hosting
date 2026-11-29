@@ -186,7 +186,7 @@ if (!chosen) {
   if (chosen && !DRY_RUN) {
     if (minuteOfDay >= hhmm(LAST_CALL)) chosen = undefined;
     else {
-      ensureRealDir(SLOT_DIR);
+      ensureRealDirTree(SLOT_DIR);
       const markerPath = (i) => path.join(SLOT_DIR, `${today}-${i}.json`);
       const due = SLOTS.findIndex((s, i) => hhmm(s) <= minuteOfDay && !lstatOrNull(markerPath(i)));
       if (due < 0) chosen = undefined;

@@ -81,7 +81,7 @@ s.check('a second run in the same slot picks nothing, whether the first run post
   h.addJob(raced, 'jobA', { rows: clips('01.mp4') });
   const fsImpl = Object.create(fs);
   fsImpl.openSync = (p, flags, mode) => {
-    if (String(p).includes(`${path.sep}.slots${path.sep}`) && (flags & fs.constants.O_EXCL)) fs.writeFileSync(p, 'other run');
+    if (String(p).includes(`${path.sep}.ascendlore${path.sep}slots${path.sep}`) && (flags & fs.constants.O_EXCL)) fs.writeFileSync(p, 'other run');
     return fs.openSync(p, flags, mode);
   };
   const lost = await run(raced, at(D1, '18:00'), { fsImpl });
@@ -194,7 +194,7 @@ s.check('an ambiguous attempt is alerted once and never retried (explicit outcom
 s.check('a posted record stops a re-run: no second upload for a platform that is posted', async () => {
   const root = h.makeRoot();
   h.addJob(root, 'jobA', { rows: clips('only.mp4') });
-  fs.mkdirSync(path.join(root, '.state', 'clips', 'jobA'), { recursive: true });
+  fs.mkdirSync(path.join(h.ownState(root), 'clips', 'jobA'), { recursive: true });
   fs.writeFileSync(h.stateFile(root, 'jobA', 'only.mp4.youtube.posted.json'), '{}\n');
   const r = await run(root, at(D1, '18:00'));
   assert.equal(r.calls.youtube.length, 0, 'YouTube already posted');
@@ -246,10 +246,9 @@ s.check('dry run: nothing is recorded, YouTube is skipped, the sidecar is asked 
   assert.equal(r.calls.youtube.length, 0);
   assert.equal(r.calls.tiktok.length, 1);
   assert.equal(r.calls.tiktok[0].dryRun, true);
-  assert.equal(h.exists(path.join(root, '.slots')), false);
+  assert.equal(h.exists(path.join(root, '.ascendlore')), false, 'a dry run writes no state');
   assert.deepEqual(claimsOf(root, 'jobA'), []);
   assert.equal(h.exists(path.join(h.inboxOf(root), 'jobA', 'results.log.csv')), false);
-  assert.equal(h.exists(path.join(root, '.state')), false, 'a dry run writes no state');
   assert.ok(h.exists(manifestOf(root, 'jobA')));
   const pickSrc = fs.readFileSync(path.join(__dirname, 'pick-due-clip.jsCode.js'), 'utf8');
   assert.equal(pickSrc.split('const DRY_RUN = true;').length, 2, 'committed default is a dry run, switch appears once');
@@ -326,20 +325,25 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
   const b = await pickAndPrepare(grown, () => { fs.rmSync(clipOf(grown)); fs.writeFileSync(clipOf(grown), 'G'.repeat(5000)); });
   assert.deepEqual(b.seen, []);
   assert.equal(b.out.json.results.youtube.code, 'clip_changed');
-  // 4. The job folder swapped for a symlink to a folder outside the inbox: nothing is read or written there.
-  const moved = h.makeRoot();
-  h.addJob(moved, 'jobA', { rows: clips('only.mp4') });
-  const elsewhere = path.join(path.dirname(moved), 'elsewhere');
-  const before = {};
-  const c = await pickAndPrepare(moved, () => {
-    fs.renameSync(path.join(h.inboxOf(moved), 'jobA'), elsewhere);
-    Object.assign(before, h.snapshot(elsewhere));
-    fs.symlinkSync(elsewhere, path.join(h.inboxOf(moved), 'jobA'));
-  });
-  assert.deepEqual(c.seen, []);
-  assert.equal(c.out.json.ytRun, false);
-  assert.equal(c.out.json.results.youtube.code, 'unsafe_clip');
-  assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the inbox');
+  // 4. The job folder swapped for a symlink to a folder outside the ascendlore inbox: nothing is read
+  //    or written there. One target is off the volume; the other is reelsmith's own synced folder on
+  //    the SAME volume (inside the PVC root, so a check against the PVC root would let it through).
+  for (const where of [(root) => path.join(path.dirname(root), 'elsewhere'), (root) => path.join(root, 'reelsmith-inbox', 'rjob')]) {
+    const moved = h.makeRoot();
+    h.addJob(moved, 'jobA', { rows: clips('only.mp4') });
+    const elsewhere = where(moved);
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    const before = {};
+    const c = await pickAndPrepare(moved, () => {
+      fs.renameSync(path.join(h.inboxOf(moved), 'jobA'), elsewhere);
+      Object.assign(before, h.snapshot(elsewhere));
+      fs.symlinkSync(elsewhere, path.join(h.inboxOf(moved), 'jobA'));
+    });
+    assert.deepEqual(c.seen, [], elsewhere);
+    assert.equal(c.out.json.ytRun, false);
+    assert.equal(c.out.json.results.youtube.code, 'unsafe_clip', elsewhere);
+    assert.deepEqual(h.snapshot(elsewhere), before, 'nothing written outside the ascendlore inbox');
+  }
   // 5. Swapped for a file far over the limit (sparse, 300 MiB): refused on its fstat size, not one byte read.
   const huge = h.makeRoot();
   h.addJob(huge, 'jobA', { rows: clips('only.mp4') });
@@ -360,10 +364,10 @@ s.check('a symlinked clip is never uploaded: refused at pick, and refused at rea
 });
 
 s.check('a symlinked results log is refused: nothing is written through it, and both platforms still post', async () => {
-  // results.log.csv lives under the PVC root now (.state/results/<job>.log.csv); the link is planted there.
+  // results.log.csv lives under .ascendlore/state/results/<job>.log.csv; the link is planted there.
   const link = (root, target) => {
-    fs.mkdirSync(path.join(root, '.state', 'results'), { recursive: true });
-    fs.symlinkSync(target, path.join(root, '.state', 'results', 'jobA.log.csv'));
+    fs.mkdirSync(path.join(h.ownState(root), 'results'), { recursive: true });
+    fs.symlinkSync(target, path.join(h.ownState(root), 'results', 'jobA.log.csv'));
   };
   const victimRoot = h.makeRoot();
   h.addJob(victimRoot, 'jobA', { rows: clips('only.mp4') });
@@ -404,7 +408,7 @@ s.check('state lives outside the synced folder: planted records and logs change 
   assert.equal(first.calls.tiktok.length, 1, 'a planted record made TikTok look done');
   assert.equal(fs.readFileSync(path.join(jobDir, 'results.log.csv'), 'utf8'), 'planted\n', 'the log in the synced folder was written');
   assert.deepEqual(h.snapshot(claims), plantedClaims, 'the synced folder holds no state');
-  assert.ok(h.exists(path.join(root, '.state', 'results', 'jobA.log.csv')));
+  assert.ok(h.exists(path.join(h.ownState(root), 'results', 'jobA.log.csv')));
   // Syncthing brings the archived manifest back: the state says both are posted, nothing is sent again.
   const processed = path.join(jobDir, 'processed');
   const [archived] = h.listDir(processed);
@@ -419,9 +423,9 @@ s.check('a clip whose bytes were already posted to YouTube is never uploaded aga
   h.addJob(root, 'jobA', { rows: clips('a.mp4') });
   const first = await run(root, at(D1, '18:00'));
   assert.equal(first.calls.youtube.length, 1);
-  const ledger = h.listDir(path.join(root, '.state', 'youtube-posted'));
+  const ledger = h.listDir(path.join(h.ownState(root), 'youtube-posted'));
   assert.equal(ledger.length, 1);
-  const entry = h.readJson(path.join(root, '.state', 'youtube-posted', ledger[0]));
+  const entry = h.readJson(path.join(h.ownState(root), 'youtube-posted', ledger[0]));
   assert.equal(entry.clip_key, 'jobA/a.mp4');
   assert.match(entry.videoId, /^vid/);
   h.addJob(root, 'jobB', { rows: [{ filename: 'renamed.mp4', fill: 'jobA/a.mp4' }] }); // the same bytes
@@ -646,7 +650,7 @@ s.check('the opened clip must really be under the inbox (/proc/self/fd), and the
 // ---- bounded work, and skipped folders -------------------------------------------------------
 
 s.check('a run reads at most 100 manifests, 500 rows of one and 5000 rows in all', async () => {
-  const noticesOf = (root) => h.readJson(path.join(root, '.state', 'notices.json')).notices;
+  const noticesOf = (root) => h.readJson(path.join(h.ownState(root), 'notices.json')).notices;
   // 101 manifests, the oldest 100 unusable (no title): the 101st is not read this run.
   const many = h.makeRoot();
   for (let i = 0; i <= 100; i++) {
@@ -717,26 +721,37 @@ s.check('deploy-workflow.sh --live refuses while the YouTube credential is still
   assert.equal(JSON.parse(bound.stdout).nodes[0].credentials.youTubeOAuth2Api.id, 'live-credential-id');
 });
 
-s.check('state isolation: everything is written inside the ascendlore inbox root; a reelsmith-shaped sibling tree is untouched', async () => {
+s.check('isolation on the shared volume: reelsmith\'s real layout at the same PVC root is never read or written', async () => {
   const root = h.makeRoot();
-  const outer = path.dirname(root); // stands for the pod's /data
-  h.addJob(root, 'jobA', { rows: [...clips('a.mp4', 'b.mp4'), { filename: 'untitled.mp4', title: '' }] }); // the untitled row writes .state/notices.json
-  const decoy = [['reelsmith-inbox', 'reelsmith-inbox', 'job1', 'manifest.csv'], ['reelsmith-inbox', '.slots', '2026-11-30-0.json'], ['reelsmith-inbox', '.state', 'retryable-failures.json']];
-  for (const parts of decoy) {
-    fs.mkdirSync(path.join(outer, ...parts.slice(0, -1)), { recursive: true });
-    fs.writeFileSync(path.join(outer, ...parts), 'decoy\n');
-  }
-  const before = h.snapshot(outer);
+  h.addJob(root, 'jobA', { rows: [...clips('a.mp4', 'b.mp4'), { filename: 'untitled.mp4', title: '' }] }); // the untitled row writes notices.json
+  // reelsmith's own tree, as it is on the volume: its synced folder with a READY clip, claims and results
+  // log, and its flat .slots and .state at the PVC root (same marker name as ascendlore's today).
+  const rjob = path.join(root, 'reelsmith-inbox', 'rjob');
+  fs.mkdirSync(path.join(rjob, '.claims'), { recursive: true });
+  fs.writeFileSync(path.join(rjob, 'manifest.csv'), 'filename,title,description,hashtags,source,segment_origin\r\nr.mp4,reel title,reel text,[],youtube,chapters\r\n');
+  fs.writeFileSync(path.join(rjob, 'r.mp4'), Buffer.alloc(4096, 'reelsmith clip'));
+  fs.writeFileSync(path.join(rjob, '.claims', 'r.mp4.json'), '{"status":"posted"}\n');
+  fs.writeFileSync(path.join(rjob, 'results.log.csv'), 'timestamp,filename\n');
+  fs.mkdirSync(path.join(root, '.slots'));
+  fs.writeFileSync(path.join(root, '.slots', `${D1}-0.json`), '{"clip_key":"rjob/r.mp4"}\n');
+  fs.mkdirSync(path.join(root, '.state'));
+  fs.writeFileSync(path.join(root, '.state', 'retryable-failures.json'), '{"count":0}\n');
+  fs.writeFileSync(path.join(root, '.state', 'notices.json'), '{"notices":[]}\n');
+  const before = h.snapshot(root);
+  const posted = [];
   for (const [day, t, opts] of [[D1, '18:00', { stubs: { youtube: ytFails } }], [D1, '19:00', {}], [D2, '18:00', {}], [D2, '19:00', {}]]) {
-    await run(root, at(day, t), opts);
+    const r = await run(root, at(day, t), opts);
+    posted.push(...r.calls.youtube.map((c) => c.clip), ...r.calls.tiktok.map((c) => c.clip_path));
   }
-  const after = h.snapshot(outer);
-  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`);
-  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} is outside the ascendlore root and changed or is new`);
+  assert.ok(posted.length > 0 && posted.every((c) => c.startsWith('jobA/')), `a clip outside the ascendlore inbox was posted: ${posted}`);
+  const after = h.snapshot(root);
+  const mine = (k) => k.startsWith(`ascendlore-inbox${path.sep}`) || k.startsWith(`.ascendlore${path.sep}`);
+  for (const k of Object.keys(after)) if (!mine(k)) assert.equal(after[k], before[k], `${k} is outside the ascendlore folders and changed or is new`);
   for (const k of Object.keys(before)) if (!mine(k)) assert.ok(k in after, `${k} vanished`);
-  assert.deepEqual(h.listDir(path.join(root)).sort(), ['.slots', '.state', 'ascendlore-inbox'], 'same flat layout as reelsmith');
-  assert.deepEqual(h.slotsOf(root), ['2026-11-30-0.json', '2026-12-01-0.json']);
-  assert.deepEqual(h.listDir(path.join(root, '.state')), ['clips', 'notices.json', 'results', 'youtube-posted']);
+  assert.deepEqual(h.listDir(root), ['.ascendlore', '.slots', '.state', 'ascendlore-inbox', 'reelsmith-inbox']);
+  assert.deepEqual(h.listDir(path.join(root, '.ascendlore')), ['slots', 'state']);
+  assert.deepEqual(h.slotsOf(root), [`${D1}-0.json`, `${D2}-0.json`], "reelsmith's marker for the same day did not take ascendlore's slot");
+  assert.deepEqual(h.listDir(h.ownState(root)), ['clips', 'notices.json', 'results', 'youtube-posted']);
 });
 
 s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube node, credentials, no reelsmith paths', async () => {
@@ -782,13 +797,16 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   // Code: ascendlore paths only, one DRY_RUN switch, timeouts consistent.
   for (const n of wf.nodes.filter((x) => x.parameters.jsCode)) {
     const codeLines = n.parameters.jsCode.split('\n').filter((l) => !/^\s*\/\//.test(l));
-    assert.ok(!codeLines.some((l) => /reelsmith/i.test(l)), `${n.name} refers to reelsmith outside a comment`);
+    // The shared PVC root is reelsmith's mount point; nothing else in the code may name reelsmith.
+    const naming = codeLines.filter((l) => /reelsmith/i.test(l));
+    assert.ok(naming.every((l) => l.startsWith("const DATA_ROOT = '/data/reelsmith-inbox';")), `${n.name} refers to reelsmith outside the DATA_ROOT line: ${naming}`);
   }
   const common = fs.readFileSync(path.join(__dirname, 'common.jsCode.js'), 'utf8');
-  assert.match(common, /const DATA_ROOT = '\/data\/ascendlore-inbox';/);
+  assert.match(common, /const DATA_ROOT = '\/data\/reelsmith-inbox';/); // the shared PVC root, reelsmith's mount
   assert.match(common, /const INBOX = path\.join\(DATA_ROOT, 'ascendlore-inbox'\);/);
-  assert.match(common, /const SLOT_DIR = path\.join\(DATA_ROOT, '\.slots'\);/);
-  assert.match(common, /const STATE_DIR = path\.join\(DATA_ROOT, '\.state'\);/);
+  assert.match(common, /const OWN_ROOT = path\.join\(DATA_ROOT, '\.ascendlore'\);/);
+  assert.match(common, /const SLOT_DIR = path\.join\(OWN_ROOT, 'slots'\);/);
+  assert.match(common, /const STATE_DIR = path\.join\(OWN_ROOT, 'state'\);/);
   assert.equal(h.CODE_FILES['Pick Due Clip'], 'pick-due-clip.jsCode.js');
   const stale = Number(/const STALE_ATTEMPT_MIN = (\d+);/.exec(common)[1]);
   assert.ok(stale * 60 > wf.settings.executionTimeout, 'an attempt must outlive the execution timeout before it is called interrupted');

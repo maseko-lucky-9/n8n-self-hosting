@@ -23,13 +23,16 @@ const path = require('path');
 const crypto = require('crypto');
 
 const TZ = 'Africa/Johannesburg';
-// Same flat layout as reelsmith, inside this account's own PVC root: nothing here can touch
-// reelsmith's tree (/data/reelsmith-inbox). Syncthing syncs only the inner ascendlore-inbox;
-// .slots and .state sit beside it, outside the synced folder.
-const DATA_ROOT = '/data/ascendlore-inbox';                  // PVC root, outside the Syncthing folder
-const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');      // Syncthing folder; the sidecar's account inbox
-const SLOT_DIR = path.join(DATA_ROOT, '.slots');
-const STATE_DIR = path.join(DATA_ROOT, '.state');
+// ONE volume is shared with reelsmith: the Syncthing PVC (syncthing-reelsmith-pvc), mounted by
+// n8n at /data/reelsmith-inbox. Its root holds reelsmith's synced folder `reelsmith-inbox/`
+// and its flat `.slots/`, `.state/`. Ascendlore adds exactly two siblings and touches nothing
+// else: the synced folder `ascendlore-inbox/` (the sidecar's account inbox) and `.ascendlore/`,
+// which holds all of its state. It never reads or writes reelsmith's folders or files.
+const DATA_ROOT = '/data/reelsmith-inbox';                  // the PVC root (reelsmith's mount)
+const INBOX = path.join(DATA_ROOT, 'ascendlore-inbox');     // Syncthing folder; the sidecar's account inbox
+const OWN_ROOT = path.join(DATA_ROOT, '.ascendlore');       // all ascendlore state, outside the synced folder
+const SLOT_DIR = path.join(OWN_ROOT, 'slots');
+const STATE_DIR = path.join(OWN_ROOT, 'state');
 const CLIPS_DIR = path.join(STATE_DIR, 'clips');                // per-clip platform records
 const RESULTS_DIR = path.join(STATE_DIR, 'results');            // results.log.csv, one per job
 const YT_LEDGER_DIR = path.join(STATE_DIR, 'youtube-posted');   // YouTube posted ledger, by sha256
@@ -86,23 +89,27 @@ function lstatOrNull(p) {
 // is never checked and then opened by path (a check-then-use race): it is opened once with
 // O_NOFOLLOW (a symlink as the last component is refused) and every check runs on the open
 // descriptor. O_NONBLOCK keeps a planted FIFO from hanging the open. Directories: the parent
-// of one we create or use must resolve (realpath) inside DATA_ROOT. `fs` here is node's real
+// of one we create or use must resolve (realpath) inside the ascendlore area it belongs to
+// (OWN_ROOT for state, INBOX for processed/); the PVC root is shared with reelsmith, so
+// "inside the PVC root" is NOT enough. `fs` here is node's real
 // fs module (the task runner returns it for the allowed builtin), so fs.constants is there.
 const NOFOLLOW = fs.constants.O_NOFOLLOW;
 if (typeof NOFOLLOW !== 'number') throw new Error('this platform has no O_NOFOLLOW; refusing to touch the inbox');
 const SYMLINK_CODES = ['ELOOP', 'EMLINK']; // what an O_NOFOLLOW open of a symlink raises (Linux / BSD)
 
-function assertInsideRoot(dir) {
+const realInside = (real, root) => real === root || real.startsWith(root + path.sep);
+// `dir` must resolve inside `root` (both realpath'd).
+function assertInside(dir, root) {
   const real = fs.realpathSync(dir);
-  const root = fs.realpathSync(DATA_ROOT);
-  if (real !== root && !real.startsWith(root + path.sep)) throw new Error('outside the data root: ' + path.basename(dir));
+  if (!realInside(real, fs.realpathSync(root))) throw new Error('outside ' + path.basename(root) + ': ' + path.basename(dir));
   return real;
 }
 
-// lstat the directory itself, and its parent must resolve inside the root (never mkdir first
-// and check after: that would already have created it elsewhere).
-function ensureRealDir(p) {
-  assertInsideRoot(path.dirname(p));
+// lstat the directory itself, and its parent must resolve inside `root` (never mkdir first and
+// check after: that would already have created it elsewhere). `root` itself is created in the
+// PVC root, whose realpath is DATA_ROOT's.
+function ensureRealDir(p, root) {
+  assertInside(path.dirname(p), p === root ? DATA_ROOT : root);
   try {
     fs.mkdirSync(p);
   } catch (e) {
@@ -110,17 +117,19 @@ function ensureRealDir(p) {
   }
   const st = fs.lstatSync(p);
   if (!st.isDirectory()) throw new Error('not a real directory: ' + path.basename(p));
-  assertInsideRoot(p);
+  assertInside(p, root);
 }
 
-// Every level from DATA_ROOT down to `dir`, each lstat'ed and each parent resolved inside the root.
-function ensureRealDirTree(dir) {
-  const rel = path.relative(DATA_ROOT, dir);
-  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('outside the data root: ' + path.basename(dir));
-  let cur = DATA_ROOT;
+// Every level from `root` (OWN_ROOT unless given) down to `dir`, each lstat'ed and each parent
+// resolved inside the root. A path that is not under `root` is refused outright.
+function ensureRealDirTree(dir, root = OWN_ROOT) {
+  const rel = path.relative(root, dir);
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('outside ' + path.basename(root) + ': ' + path.basename(dir));
+  ensureRealDir(root, root);
+  let cur = root;
   for (const seg of rel.split(path.sep).filter(Boolean)) {
     cur = path.join(cur, seg);
-    ensureRealDir(cur);
+    ensureRealDir(cur, root);
   }
 }
 
@@ -404,7 +413,7 @@ function archiveIfDone(jobDir, manifestPath) { // -> destination path, or null w
   });
   if (!done) return null;
   const processed = path.join(jobDir, 'processed');
-  ensureRealDir(processed);
+  ensureRealDir(processed, INBOX);
   const dest = path.join(processed, `manifest-${nowIso.replace(/[:.]/g, '-')}.csv`);
   fs.renameSync(manifestPath, dest);
   return dest;

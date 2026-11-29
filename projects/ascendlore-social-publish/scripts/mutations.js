@@ -14,7 +14,7 @@ const INDEP = 'platforms are independent';
 const EXCL = 'overlapping runs cannot start the same attempt';
 const DRY = 'dry run: nothing is recorded';
 const TEXT = 'YouTube gets the manifest title';
-const ISO = 'state isolation';
+const ISO = 'isolation on the shared volume';
 const CLIP = 'a symlinked clip is never uploaded';
 const LOG = 'a symlinked results log is refused';
 const SYNCED = 'state lives outside the synced folder';
@@ -66,8 +66,17 @@ module.exports = [
   { id: 'dry-run-records-attempts', catches: [DRY], edits: [{ file: 'prepare-tiktok.jsCode.js', from: 'item.dryRun !== true && !claimAttempt(', to: '!claimAttempt(' }] },
   { id: 'youtube-title-not-from-manifest', catches: [TEXT], edits: [{ file: 'prepare-youtube.jsCode.js', from: 'yt_title: text.title', to: 'yt_title: item.filename' }] },
   { id: 'source-credit-dropped', catches: [TEXT], edits: [{ file: 'prepare-youtube.jsCode.js', from: '[body, credit].filter(Boolean)', to: '[body].filter(Boolean)' }] },
-  { id: 'slot-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const SLOT_DIR = path.join(DATA_ROOT, '.slots');", to: "const SLOT_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.slots');" }] },
-  { id: 'state-dir-outside-the-account-root', catches: [ISO], edits: [{ file: COMMON, from: "const STATE_DIR = path.join(DATA_ROOT, '.state');", to: "const STATE_DIR = path.join(DATA_ROOT, '..', 'reelsmith-inbox', '.state');" }] },
+  { id: 'slots-in-reelsmiths-flat-dir', catches: [ISO], edits: [{ file: COMMON, from: "const SLOT_DIR = path.join(OWN_ROOT, 'slots');", to: "const SLOT_DIR = path.join(DATA_ROOT, '.slots');" }] },
+  { id: 'state-in-reelsmiths-flat-dir', catches: [ISO], edits: [{ file: COMMON, from: "const STATE_DIR = path.join(OWN_ROOT, 'state');", to: "const STATE_DIR = path.join(DATA_ROOT, '.state');" }] },
+  {
+    id: 'state-in-reelsmiths-dir-and-no-containment', catches: [ISO],
+    edits: [
+      { file: COMMON, from: "const STATE_DIR = path.join(OWN_ROOT, 'state');", to: "const STATE_DIR = path.join(DATA_ROOT, '.state');" },
+      { file: COMMON, from: "if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('outside ' + path.basename(root) + ': ' + path.basename(dir));", to: '' },
+      { file: COMMON, from: "  ensureRealDir(root, root);\n", to: '' },
+    ],
+  },
+  { id: 'clip-containment-against-the-pvc-root', catches: [CLIP], edits: [{ file: PREP_YT, from: 'const inboxReal = fs.realpathSync(INBOX);', to: 'const inboxReal = fs.realpathSync(DATA_ROOT);' }] },
   { id: 'clip-open-follows-symlinks', catches: [CLIP], edits: [{ file: COMMON, from: 'fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK', to: 'fs.constants.O_RDONLY | fs.constants.O_NONBLOCK' }] },
   { id: 'clip-size-not-checked', catches: [CLIP], edits: [{ file: 'prepare-youtube.jsCode.js', from: 'if (clip.st.size !== it.sizeBytes || clip.buf.length !== it.sizeBytes) throw', to: 'if (false) throw' }] },
   {
