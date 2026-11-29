@@ -31,11 +31,17 @@ const SIDECAR_UPLOAD_URL = 'http://tiktok-sidecar.n8n-live.svc:8000/api/upload';
 // below is a placeholder that import-workflows.sh accepts. Never put a real id or secret here.
 const YOUTUBE_CREDENTIAL = { id: 'REPLACE_ASCENDLORE_YOUTUBE_OAUTH2', name: 'Ascendlore YouTube OAuth2' };
 
+// YouTube visibility of every upload. The first week is hidden: `unlisted` until the owner has checked
+// the first 7 clips, then `public` (together with the sidecar's accounts.yaml visibility). Anything
+// else fails the build. Record YouTube gets the same value (its success notice differs).
+const YOUTUBE_PRIVACY = 'unlisted';
+if (!['unlisted', 'public'].includes(YOUTUBE_PRIVACY)) throw new Error(`build-workflow.js: YOUTUBE_PRIVACY must be unlisted or public, not ${JSON.stringify(YOUTUBE_PRIVACY)}`);
+
 const INCLUDE_RE = /^\/\/ @include (\S+)[ \t]*$/m;
 // `read` is overridable so the mutation check can feed edited sources through the same expansion.
 const readSource = (file) => fs.readFileSync(path.join(__dirname, file), 'utf8');
 function code(file, read = readSource) {
-  const src = read(file);
+  const src = read(file).replace(/@@YOUTUBE_PRIVACY@@/g, YOUTUBE_PRIVACY);
   const m = INCLUDE_RE.exec(src);
   if (!m) return src;
   return src.replace(INCLUDE_RE, () => read(m[1]).replace(/\n$/, ''));
@@ -95,7 +101,7 @@ function buildWorkflow() {
         binaryProperty: 'data',
         options: {
           description: '={{ $json.yt_description }}',
-          privacyStatus: 'public',
+          privacyStatus: YOUTUBE_PRIVACY,
           embeddable: true,
           publicStatsViewable: true,
           selfDeclaredMadeForKids: false,
@@ -109,7 +115,7 @@ function buildWorkflow() {
       position: [880, 200],
       credentials: { youTubeOAuth2Api: YOUTUBE_CREDENTIAL },
       notesInFlow: true,
-      notes: 'Built-in YouTube node, video > upload, public. No retries here: Record YouTube keeps the attempt count (3 max) and a later run retries.',
+      notes: `Built-in YouTube node, video > upload, ${YOUTUBE_PRIVACY}. No retries here: Record YouTube keeps the attempt count (3 max) and a later run retries.`,
       continueOnFail: true,
       retryOnFail: false,
     },
@@ -204,7 +210,7 @@ function buildWorkflow() {
 
 const render = () => JSON.stringify(buildWorkflow(), null, 2) + '\n';
 
-module.exports = { buildWorkflow, render, code, WORKFLOW_FILE, WORKFLOW_NAME, SIDECAR_UPLOAD_URL, YOUTUBE_CREDENTIAL };
+module.exports = { buildWorkflow, render, code, WORKFLOW_FILE, WORKFLOW_NAME, SIDECAR_UPLOAD_URL, YOUTUBE_CREDENTIAL, YOUTUBE_PRIVACY };
 
 if (require.main === module) {
   fs.writeFileSync(WORKFLOW_FILE, render());

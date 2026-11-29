@@ -37,6 +37,7 @@ const NOTFREE = 'a YouTube reservation nobody finalised';
 const MANUAL = 'a manual resolution drops in';
 const SYNCM = 'Pick Due Clip refuses to run';
 const FAIR = 'scan cap fairness';
+const PRIV = 'YouTube privacy is one build constant';
 const PROC = 'the opened clip must really be under the inbox';
 const CAPS = 'a run reads at most';
 const SKIPPED = 'an inbox folder the picker skips';
@@ -124,7 +125,7 @@ module.exports = [
   { id: 'tiktok-attempt-claim-removed', catches: [TTCLAIM], edits: [{ file: 'prepare-tiktok.jsCode.js', from: "item.dryRun !== true && !claimAttempt('tiktok', item, item.tiktok.attempt)", to: 'false' }] },
   { id: 'last-call-later', catches: [WINDOW], edits: [{ file: PICK, from: "const LAST_CALL = '21:00';", to: "const LAST_CALL = '23:59';" }] },
   { id: 'last-call-earlier', catches: [WINDOW], edits: [{ file: PICK, from: "const LAST_CALL = '21:00';", to: "const LAST_CALL = '20:00';" }] },
-  { id: 'youtube-node-stops-the-run-on-error', catches: [THROW], edits: [{ file: BUILD, from: "and a later run retries.',\n      continueOnFail: true,", to: "and a later run retries.',\n      continueOnFail: false," }] },
+  { id: 'youtube-node-stops-the-run-on-error', catches: [THROW], edits: [{ file: BUILD, from: "and a later run retries.`,\n      continueOnFail: true,", to: "and a later run retries.`,\n      continueOnFail: false," }] },
   { id: 'sidecar-node-stops-the-run-on-error', catches: [THROW], edits: [{ file: BUILD, from: "and a later run retries; the sidecar ledger refuses duplicates.',\n      continueOnFail: true,", to: "and a later run retries; the sidecar ledger refuses duplicates.',\n      continueOnFail: false," }] },
   { id: 'descriptor-real-path-unchecked', catches: [PROC], edits: [drop(COMMON, "if (real !== null && !real.startsWith(mustBeUnder + path.sep)) throw Object.assign(new Error('opened file is outside the inbox'), { outside: true });")] },
   { id: 'manifest-scan-uncapped', catches: [CAPS], edits: [{ file: PICK, from: 'const scanned = manifests.slice(0, MAX_MANIFESTS_SCANNED);', to: 'const scanned = manifests.slice();' }] },
@@ -169,4 +170,11 @@ module.exports = [
   { id: 'scan-unsettled-ranked-last', catches: [FAIR], edits: [{ file: PICK, from: 'e.unsettled ? 1 : 2;', to: 'e.unsettled ? 2 : 1;' }] },
   { id: 'scan-index-not-written', catches: [FAIR], edits: [{ file: PICK, from: 'if (JSON.stringify(next) !== JSON.stringify(indexJobs)) writeJsonAtomic(', to: 'if (false) writeJsonAtomic(' }] },
   { id: 'scan-open-clips-not-flagged', catches: [FAIR], edits: [drop(PICK, "if (PLATFORMS.some((p) => ['due', 'wait', 'inflight'].includes(states[p].status))) unsettledJobs.add(m.job);")] },
+  { id: 'youtube-goes-public-by-default', catches: [PRIV], edits: [{ file: BUILD, from: "const YOUTUBE_PRIVACY = 'unlisted';", to: "const YOUTUBE_PRIVACY = 'public';" }] },
+  { id: 'youtube-privacy-unvalidated', catches: [PRIV], edits: [{ file: BUILD, from: "if (!['unlisted', 'public'].includes(YOUTUBE_PRIVACY)) throw", to: "if (false) throw" }] },
+  { id: 'youtube-privacy-hardcoded-on-the-node', catches: [PRIV], edits: [{ file: BUILD, from: 'privacyStatus: YOUTUBE_PRIVACY,', to: "privacyStatus: 'public'," }] },
+  { id: 'unlisted-upload-not-announced', catches: [PRIV], edits: [{ file: 'record-youtube.jsCode.js', from: "if (outcome.kind === 'posted' && YT_PRIVACY === 'unlisted') {", to: 'if (false) {' }] },
+  { id: 'unlisted-notice-without-link', catches: [PRIV], edits: [{ file: 'record-youtube.jsCode.js', from: '\\nwatch: https://youtu.be/${outcome.videoId}', to: '' }] },
+  { id: 'unlisted-notice-for-any-outcome', catches: [PRIV], edits: [{ file: 'record-youtube.jsCode.js', from: "if (outcome.kind === 'posted' && YT_PRIVACY === 'unlisted') {", to: "if (YT_PRIVACY === 'unlisted') {" }] },
+  { id: 'unlisted-notice-failure-thrown', catches: [PRIV], edits: [{ file: 'record-youtube.jsCode.js', from: "      errors.push('youtube unlisted notice: ' + String((e && e.message) || e).slice(0, 120));", to: '      throw e;' }] },
 ];

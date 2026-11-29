@@ -2,7 +2,7 @@
 
 The Ascendlore channel's render step exports clips and a `manifest.csv` per job on the Mac.
 Syncthing copies the export folder to the cluster. An n8n workflow picks one clip a day and posts
-it to **YouTube Shorts** (n8n's YouTube node, public) and **TikTok** (the `tiktok-sidecar`,
+it to **YouTube Shorts** (n8n's YouTube node, **unlisted for the first week**, see "YouTube visibility") and **TikTok** (the `tiktok-sidecar`,
 account `ascendlore`). Each platform posts, retries and records its own result; one failing never
 blocks the other. Design: `ai-market/ascendlore/docs/architecture.md` ("one publish run", "clip
 lifecycle") and `docs/decisions/001-channel-foundation.md` (decision 9). This project is the
@@ -192,8 +192,8 @@ written; the account is expected to run with `provenance_mode: off`). The rest a
 
 ```bash
 cd projects/ascendlore-social-publish/scripts
-node publish-logic.check.js   # 41 checks; exit 0 on pass
-node mutation-check.js        # breaks the logic 91 ways in memory; each must turn a check red
+node publish-logic.check.js   # 42 checks; exit 0 on pass
+node mutation-check.js        # breaks the logic 98 ways in memory; each must turn a check red
 node build-workflow.js        # regenerate workflow/ascendlore-social-publish.json (the check fails on drift)
 ```
 
@@ -232,6 +232,19 @@ the placeholder. Its selfcheck was not ported.
 | TikTok cookie for account `ascendlore` | `make refresh-cookies ACCOUNT=ascendlore` in `tiktok-sidecar`, plus its `accounts.yaml` entry (sidecar work, not here) | k8s Secret |
 | n8n API key | only for `scripts/deploy-workflow.sh`, read from stdin or a 0600 file | owner |
 
+## YouTube visibility (hidden first week)
+
+Every upload is **`unlisted`** for now: the constant `YOUTUBE_PRIVACY` in `scripts/build-workflow.js`
+(allowed values `unlisted` | `public`; anything else fails the build). It sets the YouTube node's
+`privacyStatus` and the Record YouTube node. While it is `unlisted`, each successful upload sends a Telegram
+notice that says it is **UNLISTED (not public yet)**, with the `youtu.be` link and the Studio page, so
+the owner can review it and publish it by hand (Studio > Visibility > Public). Nothing else changes.
+
+**Flip to `public` after the owner has checked the first 7 clips**, together with the sidecar's
+`accounts.yaml` visibility for TikTok: set `YOUTUBE_PRIVACY = 'public'`, run `node build-workflow.js`
+(the checks and the JSON drift check follow), redeploy the workflow with `scripts/deploy-workflow.sh`.
+The unlisted notice stops with it (a public upload is silent on success, as TikTok is).
+
 ## Go-live prerequisites (infrastructure outside this project; none is done)
 
 1. **No PVC and no n8n mount to add.** n8n already mounts the Syncthing PVC root at
@@ -264,7 +277,9 @@ the placeholder. Its selfcheck was not ported.
    Clip refuses to run if it finds a Syncthing marker over the state directory.
 7. Import the JSON (`scripts/import-workflows.sh`), attach the YouTube credential, then
    `scripts/deploy-workflow.sh --workflow-id ID --dry-run`, a hand run, `--live` (refused while the
-   credential is unbound).
+   credential is unbound). Uploads are unlisted until `YOUTUBE_PRIVACY` is flipped ("YouTube visibility"):
+   the first week's YouTube clips are not public, and the sidecar's `accounts.yaml` visibility for
+   ascendlore stays hidden/private to match until the owner has checked the first 7 clips.
 8. Reelsmith's alert rules would pick up ascendlore's series once the multi-account sidecar runs:
    `manifests/PROPOSED-reelsmith-alerts.diff` (not applied). It ships in the **same rollout** as the
    multi-account sidecar image and must be **reverted with it** (rolling the sidecar back without

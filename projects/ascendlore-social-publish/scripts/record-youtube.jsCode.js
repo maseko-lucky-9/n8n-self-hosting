@@ -5,6 +5,9 @@
 // Canonical source: scripts/record-youtube.jsCode.js.
 // @include common.jsCode.js
 
+// Set by build-workflow.js (YOUTUBE_PRIVACY): while it is `unlisted` a success is announced with its link.
+const YT_PRIVACY = '@@YOUTUBE_PRIVACY@@';
+
 const prep = $('Prepare YouTube').first().json;
 const res = $input.first().json || {};
 const errors = [...(prep.errors || [])];
@@ -31,8 +34,18 @@ function classify(r) {
 
 let result = null;
 try {
-  result = await settle('youtube', prep, prep.yt_attempt, { ...classify(res), sha256: prep.yt_sha256 });
+  const outcome = classify(res);
+  result = await settle('youtube', prep, prep.yt_attempt, { ...outcome, sha256: prep.yt_sha256 });
   errors.push(...settleErrors(result));
+  if (outcome.kind === 'posted' && YT_PRIVACY === 'unlisted') {
+    // Hidden first week: tell the owner it is NOT public and where to review and publish it. A failed
+    // send is carried as an error (Finalize fails the run at the end), never thrown here.
+    try {
+      await sendAlert(`Ascendlore YouTube: uploaded as UNLISTED (not public yet).\nfile: ${prep.filename}\nwatch: https://youtu.be/${outcome.videoId}\npublish: https://studio.youtube.com/video/${outcome.videoId}/edit (Visibility > Public)`);
+    } catch (e) {
+      errors.push('youtube unlisted notice: ' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
 } catch (e) {
   errors.push('Record YouTube: ' + String((e && e.message) || e).slice(0, 160));
 }

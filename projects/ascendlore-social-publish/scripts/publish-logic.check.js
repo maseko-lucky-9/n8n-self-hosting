@@ -835,6 +835,49 @@ s.check('scan cap fairness: with over 100 manifests, those with unsettled clips 
   assert.deepEqual(next.calls.tiktok.map((c) => c.clip_path), ['newest/next.mp4'], 'a manifest with open clips went back behind the stuck ones');
 });
 
+// ---- hidden first week: YouTube privacy --------------------------------------------------------
+
+// Loads build-workflow.js with its YOUTUBE_PRIVACY constant set to `value` (nothing on disk changes).
+function buildWith(value) {
+  const src = h.readSource('build-workflow.js').replace(/^#!.*\n/, '');
+  const from = "const YOUTUBE_PRIVACY = 'unlisted';";
+  assert.equal(src.split(from).length, 2, 'the privacy constant is one named line');
+  const m = { exports: {} };
+  new Function('require', 'module', 'exports', '__dirname', src.replace(from, `const YOUTUBE_PRIVACY = ${JSON.stringify(value)};`))(
+    (id) => (id.startsWith('.') ? require(path.join(__dirname, id)) : require(id)), m, m.exports, __dirname);
+  return m.exports;
+}
+
+s.check('YouTube privacy is one build constant: unlisted now, public on request, anything else fails the build; an unlisted upload is announced with its link', async () => {
+  const privacyOf = (b) => b.buildWorkflow().nodes.find((n) => n.name === 'YouTube Upload').parameters.options.privacyStatus;
+  assert.equal(privacyOf(buildWith('unlisted')), 'unlisted');
+  assert.equal(privacyOf(buildWith('public')), 'public');
+  for (const bad of ['private', 'Public', '', 'unlisted ']) assert.throws(() => buildWith(bad), /YOUTUBE_PRIVACY must be unlisted or public/, JSON.stringify(bad));
+  const recordOf = (b) => b.buildWorkflow().nodes.find((n) => n.name === 'Record YouTube').parameters.jsCode;
+  assert.ok(recordOf(buildWith('public')).includes("const YT_PRIVACY = 'public';"), 'Record YouTube follows the constant');
+  // Unlisted: the owner is told it is not public and gets the link (and the Studio page to publish it).
+  const root = h.makeRoot();
+  h.addJob(root, 'jobA', { rows: clips('a.mp4', 'b.mp4', 'c.mp4') });
+  const ok = await run(root, at(D1, '18:00'));
+  const notice = ok.alerts.filter((t) => /UNLISTED/.test(t));
+  assert.equal(notice.length, 1, JSON.stringify(ok.alerts));
+  assert.ok(notice[0].includes('https://youtu.be/vid00000001'), notice[0]);
+  assert.ok(notice[0].includes('studio.youtube.com/video/vid00000001/edit'), notice[0]);
+  assert.match(notice[0], /not public yet/);
+  // No notice for a failed or ambiguous upload (those have their own alerts).
+  const bad = await run(root, at(D2, '18:00'), { stubs: { youtube: ytFails } });
+  assert.equal(bad.alerts.filter((t) => /UNLISTED/.test(t)).length, 0);
+  const amb = h.makeRoot();
+  h.addJob(amb, 'jobA', { rows: clips('a.mp4') });
+  assert.equal((await run(amb, at(D1, '18:00'), { stubs: { youtube: ytTimesOut } })).alerts.filter((t) => /UNLISTED/.test(t)).length, 0);
+  // A dead Telegram never stops TikTok; the failed notice fails the run at the very end.
+  const dead = h.makeRoot();
+  h.addJob(dead, 'jobA', { rows: clips('a.mp4') });
+  const d = await run(dead, at(D1, '18:00'), { telegramFails: true });
+  assert.equal(d.calls.tiktok.length, 1, 'TikTok still ran');
+  assert.ok(d.error && /unlisted notice/.test(d.error.message), d.error && d.error.message);
+});
+
 // ---- bounded work, and skipped folders -------------------------------------------------------
 
 s.check('a run reads at most 100 manifests, 500 rows of one and 5000 rows in all', async () => {
@@ -971,7 +1014,7 @@ s.check('workflow contract: drift, name, Contract v1 fields, account, YouTube no
   assert.equal(yt.type, 'n8n-nodes-base.youTube');
   assert.equal(yt.parameters.resource, 'video');
   assert.equal(yt.parameters.operation, 'upload');
-  assert.equal(yt.parameters.options.privacyStatus, 'public');
+  assert.equal(yt.parameters.options.privacyStatus, 'unlisted', 'the first week is hidden');
   assert.equal(yt.parameters.title, '={{ $json.yt_title }}');
   assert.equal(yt.parameters.options.description, '={{ $json.yt_description }}');
   assert.equal(yt.parameters.binaryProperty, 'data');
