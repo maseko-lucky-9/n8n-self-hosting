@@ -47,21 +47,21 @@ tests:
     input_series:
       - series: 'up{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '1x3504 stale'
-      - series: 'reelsmith_session_valid{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
+      - series: 'reelsmith_session_valid{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '1x3344 0x159 stale'
-      - series: 'reelsmith_cookie_present{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
+      - series: 'reelsmith_cookie_present{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '1x3504 stale'
-      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",code="auth_invalid"}'
+      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",code="auth_invalid"}'
         values: '0x3480 1x14 2x8 stale'
-      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",code="publish_rejected"}'
+      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",code="publish_rejected"}'
         values: '0x2040 1x179 2x1283 stale'
       - series: 'reelsmith_ledger_ok{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '1x3504 stale'
       - series: 'reelsmith_posting_enabled{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '1x3504 stale'
-      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",reason="failures"}'
+      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",reason="failures"}'
         values: '0x2220 1x719 0x563 stale'
-      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",reason="attempt_cap"}'
+      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar",reason="attempt_cap"}'
         values: '0x3504 stale'
       - series: 'reelsmith_unresolved_ambiguous{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '0x3504 stale'
@@ -69,29 +69,29 @@ tests:
         values: '0x3504 stale'
       - series: 'reelsmith_last_upload_request_timestamp_seconds{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '-28798x600 36002x179 46802x179 57602x1079 122402x179 133202x179 144002x14 144902x14 145802x14 146702x14 147602x14 148502x14 149402x14 150302x14 151202x14 152102x14 153002x14 153902x914 208802x14 209702x8 stale'
-      - series: 'reelsmith_posted_today{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
+      - series: 'reelsmith_posted_today{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '0x604 1x179 2x179 3x354 0x2184 stale'
       - series: 'reelsmith_clips_set_aside{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '0x3504 stale'
-      - series: 'reelsmith_backlog_ready{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
+      - series: 'reelsmith_backlog_ready{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-1:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-aaaaa",service="tiktok-sidecar"}'
         values: '20x3504 stale'
       - series: 'up{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 1x94'
-      - series: 'reelsmith_session_valid{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
+      - series: 'reelsmith_session_valid{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 -1x1 1x92'
-      - series: 'reelsmith_cookie_present{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
+      - series: 'reelsmith_cookie_present{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 1x94'
-      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",code="auth_invalid"}'
+      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",code="auth_invalid"}'
         values: '_x3505 0x94'
-      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",code="publish_rejected"}'
+      - series: 'reelsmith_requests_total{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",code="publish_rejected"}'
         values: '_x3505 0x94'
       - series: 'reelsmith_ledger_ok{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 1x94'
       - series: 'reelsmith_posting_enabled{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 1x94'
-      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",reason="failures"}'
+      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",reason="failures"}'
         values: '_x3505 0x94'
-      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",reason="attempt_cap"}'
+      - series: 'reelsmith_paused{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar",reason="attempt_cap"}'
         values: '_x3505 0x94'
       - series: 'reelsmith_unresolved_ambiguous{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 0x94'
@@ -99,11 +99,11 @@ tests:
         values: '_x3505 0x94'
       - series: 'reelsmith_last_upload_request_timestamp_seconds{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 210300x5 210602x88'
-      - series: 'reelsmith_posted_today{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
+      - series: 'reelsmith_posted_today{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 0x9 1x84'
       - series: 'reelsmith_clips_set_aside{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 0x94'
-      - series: 'reelsmith_backlog_ready{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
+      - series: 'reelsmith_backlog_ready{container="tiktok-sidecar",endpoint="metrics",instance="pod-ip-2:9100",job="tiktok-sidecar",namespace="n8n-live",account="reelsmith",pod="tiktok-sidecar-7c9d8f6b5-bbbbb",service="tiktok-sidecar"}'
         values: '_x3505 20x94'
     alert_rule_test:
       # ---- ReelsmithSessionInvalid: silent until the 09:45 probe (the known gap) ----------
@@ -124,6 +124,7 @@ tests:
               instance: "pod-ip-1:9100"
               job: tiktok-sidecar
               namespace: n8n-live
+              account: reelsmith
               pod: tiktok-sidecar-7c9d8f6b5-aaaaa
               service: tiktok-sidecar
             exp_annotations: &session_invalid
@@ -158,6 +159,7 @@ tests:
               instance: "pod-ip-1:9100"
               job: tiktok-sidecar
               namespace: n8n-live
+              account: reelsmith
               pod: tiktok-sidecar-7c9d8f6b5-aaaaa
               service: tiktok-sidecar
             exp_annotations: &paused
@@ -185,6 +187,7 @@ tests:
               instance: "pod-ip-1:9100"
               job: tiktok-sidecar
               namespace: n8n-live
+              account: reelsmith
               pod: tiktok-sidecar-7c9d8f6b5-aaaaa
               service: tiktok-sidecar
             exp_annotations: &no_post_today
