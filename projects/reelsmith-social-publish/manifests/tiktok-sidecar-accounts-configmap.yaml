@@ -1,0 +1,48 @@
+---
+# The sidecar's per-account table (ACCOUNTS_FILE, README "Accounts"). The deployed
+# copy of this file lives with the other tiktok-sidecar manifests in
+# n8n-self-hosting (projects/reelsmith-social-publish/manifests/); the sidecar
+# reads it once at startup, so a change needs a sync and a rollout restart.
+#
+# Every field is required. Unknown account names get 422 `unknown_account`.
+#   inbox            ONE folder name below INBOX_DIR (no /; the Deployment mounts one
+#                    subPath of the Syncthing PVC per account); never shared
+#   visibility       private = "Only me" (--visibility=1), public (--visibility=0)
+#   provenance_mode  off | log | enforce (the chapters-only gate, per account)
+#   daily_cap        posts per Africa/Johannesburg day
+#   handle           optional TikTok @handle (no @): make refresh-cookies asks you to
+#                    confirm you signed in as it (set it per account; unknown here)
+#   backlog_gauges   optional boolean, default true: true when the inbox follows
+#                    reelsmith's manifest and claim format, so backlog_ready and
+#                    clips_set_aside can be computed. false emits neither series.
+# A key written twice stops the start.
+# reelsmith keeps today's values: Only me, the Deployment's PROVENANCE_MODE "log"
+# and DAILY_CAP "3". Once this file is mounted those two variables no longer
+# apply to any account; change them here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tiktok-sidecar-accounts
+  namespace: n8n-live
+  labels:
+    app.kubernetes.io/name: tiktok-sidecar
+    app.kubernetes.io/part-of: reelsmith-social-publish
+data:
+  accounts.yaml: |
+    accounts:
+      reelsmith:
+        inbox: reelsmith-inbox
+        visibility: private
+        provenance_mode: log
+        daily_cap: 3
+        backlog_gauges: true
+      lodemark:
+        inbox: lodemark-inbox
+        handle: lodemark
+        # Owner decision 2026-11-29: the first week is hidden. Flip this to `public`
+        # (by manifest PR and sync) after the owner has checked the first 7 clips; see
+        # lodemark docs/runbooks/go-public.md.
+        visibility: private
+        provenance_mode: "off"
+        daily_cap: 1
+        backlog_gauges: false
