@@ -381,7 +381,8 @@ initContainers:
 # Namespace ResourceQuota — right-sized for live single-node cluster
 resourceQuota:
   requests:
-    cpu: "2"
+    # 2026-12-12: 2 -> 1.5 to cut KubeCPUQuotaOvercommit (live use ~400m)
+    cpu: "1.5"
     memory: 4Gi
   limits:
     cpu: "4"

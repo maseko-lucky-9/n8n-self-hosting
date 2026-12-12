@@ -49,3 +49,13 @@ Helm chart + GitOps config for self-hosted n8n on Kubernetes. Two environments:
 | `docs/ARGOCD_ACCESS.md` | ArgoCD dashboard access |
 | `docs/runbook.md` | Operational runbook |
 | `docs/production-checklist.md` | Pre-go-live checklist |
+
+## Ship profile
+
+```yaml
+base: main
+test: none
+deploy: [auto, argocd:n8n-live]
+url: []
+# shape (detected 2026-12-12: GitHub · PR CI: github-hosted · deploys: deploy.yaml, argocd:n8n-live)
+```
