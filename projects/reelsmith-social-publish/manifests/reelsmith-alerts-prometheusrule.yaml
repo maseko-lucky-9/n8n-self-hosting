@@ -224,12 +224,12 @@ spec:
         # backstop for a dead cookie that nothing has probed.
         - alert: ReelsmithNoPostToday
           expr: >-
-            reelsmith_posted_today{job="tiktok-sidecar", namespace="n8n-live"} == 0
+            reelsmith_posted_today{job="tiktok-sidecar", namespace="n8n-live", account="reelsmith"} == 0
             and on () (hour() >= 11 and hour() < 20)
-            unless on () (reelsmith_paused{job="tiktok-sidecar", namespace="n8n-live", reason="attempt_cap"} == 1)
+            unless on () (reelsmith_paused{job="tiktok-sidecar", namespace="n8n-live", account="reelsmith", reason="attempt_cap"} == 1)
             unless on () (reelsmith_posting_enabled{job="tiktok-sidecar", namespace="n8n-live"} == 0)
-            unless on () (reelsmith_session_valid{job="tiktok-sidecar", namespace="n8n-live"} == 0)
-            unless on () (reelsmith_backlog_ready{job="tiktok-sidecar", namespace="n8n-live"} == 0)
+            unless on () (reelsmith_session_valid{job="tiktok-sidecar", namespace="n8n-live", account="reelsmith"} == 0)
+            unless on () (reelsmith_backlog_ready{job="tiktok-sidecar", namespace="n8n-live", account="reelsmith"} == 0)
           for: 15m
           labels:
             severity: warning
@@ -259,7 +259,7 @@ spec:
 
         # About 3 days of posts at 3 a day. 1h: the inbox changes only when the Mac syncs.
         - alert: ReelsmithBacklogLow
-          expr: reelsmith_backlog_ready{job="tiktok-sidecar", namespace="n8n-live"} < 10
+          expr: reelsmith_backlog_ready{job="tiktok-sidecar", namespace="n8n-live", account="reelsmith"} < 10
           for: 1h
           labels:
             severity: warning

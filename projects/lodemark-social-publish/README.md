@@ -280,9 +280,10 @@ The unlisted notice stops with it (a public upload is silent on success, as TikT
    credential is unbound). Uploads are unlisted until `YOUTUBE_PRIVACY` is flipped ("YouTube visibility"):
    the first week's YouTube clips are not public, and the sidecar's `accounts.yaml` visibility for
    lodemark stays hidden/private to match until the owner has checked the first 7 clips.
-8. Reelsmith's alert rules would pick up lodemark's series once the multi-account sidecar runs:
-   `manifests/PROPOSED-reelsmith-alerts.diff` (not applied). It ships in the **same rollout** as the
-   multi-account sidecar image and must be **reverted with it** (rolling the sidecar back without
+8. Reelsmith's alert rules would pick up lodemark's series once the multi-account sidecar runs, so
+   the rules and their promtool tests now select `account="reelsmith"` (applied in the same PR as the
+   accounts table). That change ships in the **same rollout** as the multi-account sidecar image and
+   must be **reverted with it** (rolling the sidecar back without
    reverting the alert rules would leave rules selecting an `account` label the old image does not emit).
 9. No CI job runs these checks yet (reelsmith's has `.github/workflows/reelsmith-selfcheck.yaml`).
 

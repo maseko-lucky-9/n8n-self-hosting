@@ -134,9 +134,14 @@ spec:
               value: "6"
             - name: MAX_CLIP_MB
               value: "300"
-            # clip_path from n8n is <job>/<filename>, resolved under INBOX_DIR.
+            # clip_path from n8n is <job>/<filename>, resolved under
+            # INBOX_DIR/<the account's inbox> (accounts.yaml).
             - name: INBOX_DIR
               value: /inbox
+            # Per-account table (ConfigMap tiktok-sidecar-accounts). With it, DAILY_CAP
+            # and PROVENANCE_MODE above apply to no account: edit accounts.yaml.
+            - name: ACCOUNTS_FILE
+              value: /etc/tiktok-sidecar/accounts.yaml
             - name: LEDGER_PATH
               value: /app/CookiesDir/ledger.jsonl
             # Owner rule: only clips cut from YouTube videos with chapters are posted.
@@ -154,11 +159,18 @@ spec:
           volumeMounts:
             - name: cookies-pvc
               mountPath: /app/CookiesDir
-            # The Syncthing share only (subPath), read-only: Syncthing's keys
-            # and config at the PVC root stay invisible to the sidecar.
+            # One Syncthing share per account (subPath), read-only: Syncthing's
+            # keys and config at the PVC root stay invisible to the sidecar.
             - name: reelsmith-inbox
-              mountPath: /inbox
+              mountPath: /inbox/reelsmith-inbox
               subPath: reelsmith-inbox
+              readOnly: true
+            - name: reelsmith-inbox
+              mountPath: /inbox/lodemark-inbox
+              subPath: lodemark-inbox
+              readOnly: true
+            - name: accounts
+              mountPath: /etc/tiktok-sidecar
               readOnly: true
           livenessProbe:
             httpGet:
@@ -204,3 +216,6 @@ spec:
           persistentVolumeClaim:
             claimName: syncthing-reelsmith-pvc
             readOnly: true
+        - name: accounts
+          configMap:
+            name: tiktok-sidecar-accounts
