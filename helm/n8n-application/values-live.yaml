@@ -186,6 +186,11 @@ extraEnv:
   # true.
   - name: N8N_BLOCK_ENV_ACCESS_IN_NODE
     value: "false"
+  # OAuth redirect base: Google only accepts a public-suffix domain or localhost,
+  # not n8n.homelab.local. Webhooks still use webhookUrl. Editor links in alerts
+  # point at localhost while this is set; open the editor through an SSH tunnel.
+  - name: N8N_EDITOR_BASE_URL
+    value: "http://localhost:5678"
 
 autoscaling:
   enabled: false  # LIVE: Single-node, no autoscaling
