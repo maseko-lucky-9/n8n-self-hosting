@@ -116,3 +116,12 @@ Prevents broken ingress on restart when TLS secret doesn't exist.
   {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+Shell logging for the backup scripts: one JSON line per event, and an error line
+for any non-zero exit (set -e included). Messages must not contain quotes.
+*/}}
+{{- define "n8n-application.shellLog" -}}
+log() { printf '{"time":"%s","level":"%s","component":"backup","msg":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2"; }
+trap 'rc=$?; [ "$rc" -eq 0 ] || log error "backup step failed with exit code $rc"' EXIT
+{{- end }}

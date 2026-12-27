@@ -122,6 +122,10 @@ spec:
         - name: postgres-exporter
           image: "{{ .Values.postgres.metrics.image.repository }}:{{ .Values.postgres.metrics.image.tag }}"
           imagePullPolicy: {{ .Values.postgres.metrics.image.pullPolicy | default "IfNotPresent" }}
+          # The wal collector calls pg_ls_waldir(), which needs superuser or pg_monitor. The
+          # exporter has neither, so it failed on every scrape and probe, and nothing reads
+          # its pg_wal_* metrics. Off rather than widening the database grant.
+          args: ["--no-collector.wal"]
           ports:
             - containerPort: 9187
               name: pg-metrics
