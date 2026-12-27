@@ -211,7 +211,7 @@ spec:
                       200) ;;
                       401) add_day error "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
                       502) add_day warning "sidecar cannot reach TikTok (session check HTTP 502)" ;;
-                      503) add_day warning "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
+                      503) add_day error "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
                       000) add_day error "sidecar down (session check HTTP 000)" ;;
                       *) add_day error "sidecar session check failed (HTTP $STATUS)" ;;
                     esac

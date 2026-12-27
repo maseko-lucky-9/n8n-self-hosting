@@ -302,6 +302,7 @@ expect_rc 0; expect_sends 1; expect_msg "sidecar cannot reach TikTok (session ch
 run no_cookie_503_09 FAKE_HOUR=09 STUB_SESSION=503
 expect_rc 0; expect_sends 1; expect_msg "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)"
 expect_no_msg "sidecar down"; expect_no_msg "cookie expired"
+expect_level error '"msg":"no cookie on the sidecar'
 run session_404_09 FAKE_HOUR=09 STUB_SESSION=404
 expect_rc 0; expect_sends 1; expect_msg "sidecar session check failed (HTTP 404)"; expect_no_msg "sidecar down"
 run session_500_09 FAKE_HOUR=09 STUB_SESSION=500
