@@ -94,13 +94,13 @@ spec:
       containers:
         - name: tiktok-sidecar
           # Pinned by digest (go-live step 2). The in-cluster registry has no auth, so
-          # any pod that reaches it could push a different :0.6.0. This is the 0.6.0
-          # image from tiktok-sidecar main 87782bb (PRs #13 and #15: multi-account;
+          # any pod that reaches it could push a different :0.6.1. This is the 0.6.1
+          # image from tiktok-sidecar main c033c0e (PR #16: one JSON log line with a level;
           # manifest list, linux/amd64 plus BuildKit's provenance entry). Without
           # ACCOUNTS_FILE it runs as the single account `reelsmith`, unchanged. To ship
           # a new version: `make remote-ship TAG=<new>` in tiktok-sidecar, read the
           # digest from the registry, and change this line in a PR.
-          image: localhost:32000/reelsmith/tiktok-sidecar@sha256:dd479f17960cd44be1eef8c5a68f348961b0a604d6a0db18b9fe907ed339e12a
+          image: localhost:32000/reelsmith/tiktok-sidecar@sha256:c3d4f0dd47eb911a3e0eea3dfc9cd907e8eab4b08ef986803dc804162a3c061b
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
