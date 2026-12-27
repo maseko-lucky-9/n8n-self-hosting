@@ -89,9 +89,10 @@ cat > "$work/bin/psql" <<'SH'
 } >> "$STUB_DIR/psql.calls"
 echo call >> "$STUB_DIR/psql.count"
 if [ "${STUB_PSQL_RC:-0}" != 0 ]; then
-  echo 'psql: error: connection to server at "postgres-service" failed: timeout expired' >&2
+  printf '%s\n' "${STUB_PSQL_ERR:-psql: error: connection to server at \"postgres-service\" failed: timeout expired}" >&2
   exit "$STUB_PSQL_RC"
 fi
+if [ -n "${STUB_PSQL_WARN:-}" ]; then printf '%s\n' "$STUB_PSQL_WARN" >&2; fi
 printf '%s\n' "${STUB_PSQL_OUT-0|0}"
 SH
 
@@ -271,12 +272,23 @@ expect_msg "in the last 4h"
 # A database failure alerts on every run.
 run db_down_15 STUB_PSQL_RC=2
 expect_rc 0; expect_sends 1; expect_msg "n8n database query failed"
-expect_level error '"msg":"n8n database query failed"'; expect_out "(psql exit 2)"
+expect_level error '"msg":"n8n database query failed: psql: error: connection to server at postgres-service failed: timeout expired'
+expect_level warning "(psql exit 2)"
+
+# The reason reaches the log, with no address and never the password.
+run db_auth_15 STUB_PSQL_RC=2 STUB_PSQL_ERR='psql: error: connection to server at "postgres-service" (127.0.0.1), port 5432 failed: FATAL:  no pg_hba.conf entry for host "fe80::1ff:fe23:4567:890a%eth0"'
+expect_level error "no pg_hba.conf entry for host addr"
+case $OUT in *127.0.0.*|*fe80*) fail "an address reached the log: $OUT" ;; *) pass ;; esac
+run db_password_15 STUB_PSQL_RC=2 STUB_PSQL_ERR='psql: error: bad stub-db-password'
+expect_level error "n8n database query failed: text withheld"
+# A psql warning above a good answer raises no alert.
+run db_warning_15 STUB_PSQL_WARN='WARNING:  database "n8n" has a collation version mismatch'
+expect_rc 0; expect_sends 0; expect_quiet
 
 # (b) cookie expired: 09:45 run only.
 run cookie_401_09 FAKE_HOUR=09 STUB_SESSION=401
 expect_rc 0; expect_sends 1; expect_msg "cookie expired - run make refresh-cookies with ACCOUNT reelsmith"; expect_clean_message
-expect_level warning '"msg":"cookie expired'
+expect_level error '"msg":"cookie expired'
 run cookie_401_15 STUB_SESSION=401
 expect_rc 0; expect_sends 0; expect_count sidecar.count 0
 
@@ -325,7 +337,7 @@ expect_rc 1; expect_out "telegram send failed (HTTP 500)"
 # Sanitisation: hostile values never reach the message.
 run hostile_psql_15 STUB_PSQL_OUT='3|9"; <b>HOSTILE</b>'
 expect_sends 1; expect_msg "n8n database query failed"; expect_no_msg "HOSTILE"; expect_clean_message
-run multiline_psql_15 STUB_PSQL_OUT="$(printf '0|0\n5|5')"
+run multiline_psql_15 STUB_PSQL_OUT="$(printf '0|0\nnot a row')"
 expect_sends 1; expect_msg "n8n database query failed"; expect_clean_message
 run three_fields_psql_15 STUB_PSQL_OUT='1|2|3'
 expect_sends 1; expect_msg "n8n database query failed"

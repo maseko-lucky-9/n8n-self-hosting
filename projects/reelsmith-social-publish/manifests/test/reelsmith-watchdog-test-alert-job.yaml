@@ -126,22 +126,32 @@ spec:
               # add_* LEVEL TEXT: log the finding at its level and queue it for the message.
               add_now() { log "$1" "$2"; NOW_ITEMS="${NOW_ITEMS:+$NOW_ITEMS; }$2"; }
               add_day() { log "$1" "$2"; DAY_ITEMS="${DAY_ITEMS:+$DAY_ITEMS; }$2"; }
+              # psql's error text, safe to store: no address, never the password, one line.
+              why() {
+                case $1 in *"${PGPASSWORD:-unset-password}"*) printf 'text withheld'; return ;; esac
+                clean "$(printf '%s' "$1" | tr '\n' ' ' \
+                  | sed -E -e 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/addr/g' -e 's/[0-9A-Fa-f]*(:[0-9A-Fa-f]*){2,}(%[A-Za-z0-9]+)?/addr/g')"
+              }
 
               # (a) failed executions in the lookback window. Nothing else in the cluster reads n8n's
               # execution state, so this check stays on every run.
               export PGCONNECT_TIMEOUT=10 PGOPTIONS='-c statement_timeout=10000'
-              RES=$(psql -X -h postgres-service -U n8n_watchdog -d n8n -tA -c \
+              OUT=$(psql -X -h postgres-service -U n8n_watchdog -d n8n -tA -c \
                 "SELECT count(*) FILTER (WHERE status IN ('error','crashed','canceled')) \
                  ||'|'|| COALESCE((max(id) FILTER (WHERE status IN ('error','crashed','canceled')))::text, '0') \
-                 FROM execution_entity WHERE \"workflowId\"='$WF_ID' AND \"startedAt\" > now() - interval '$LOOKBACK hours';" 2>/dev/null)
-              PSQL_RC=$?   # psql's own error text has no level; the exit code is logged instead
+                 FROM execution_entity WHERE \"workflowId\"='$WF_ID' AND \"startedAt\" > now() - interval '$LOOKBACK hours';" 2>&1)
+              PSQL_RC=$?
+              # The answer is the last line: a psql warning above it must not raise an alert.
+              RES=$(printf '%s\n' "$OUT" | tail -n 1)
               if valid "$RES" '0-9|' '[0-9]{1,9}\|[0-9]{1,12}'; then
                 ERRS=${RES%%|*}; LAST_ID=${RES#*|}
                 [ "$ERRS" -gt 0 ] && add_now error "$ERRS failed execution(s) of workflow $WF_ID in the last ${LOOKBACK}h, latest id $LAST_ID"
                 log info "hour=$HOUR lookback=${LOOKBACK}h failed=$ERRS"
               else
-                add_now error "n8n database query failed"
-                log info "hour=$HOUR database query failed (psql exit $PSQL_RC)"
+                # One error, with the reason; the message itself stays fixed text.
+                log error "n8n database query failed: $(why "$OUT")"
+                NOW_ITEMS="${NOW_ITEMS:+$NOW_ITEMS; }n8n database query failed"
+                log warning "hour=$HOUR database query failed (psql exit $PSQL_RC)"
               fi
 
               if [ "$DIGEST" = 1 ]; then
@@ -150,7 +160,7 @@ spec:
                 fetch "$SIDECAR_URL/healthz/session?account=$ACCOUNT"
                 case $STATUS in
                   200) ;;
-                  401) add_day warning "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
+                  401) add_day error "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
                   502) add_day warning "sidecar cannot reach TikTok (session check HTTP 502)" ;;
                   503) add_day warning "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
                   000) add_day error "sidecar down (session check HTTP 000)" ;;
