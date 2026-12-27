@@ -50,7 +50,7 @@
 
 - [x] n8n resources: 50m/500m CPU, 256Mi/1Gi RAM (right-sized 2026-04-08; limit kept for NODE_OPTIONS heap)
 - [x] PostgreSQL resources: 50m/250m CPU, 128Mi/512Mi RAM (right-sized 2026-04-08)
-- [x] Worker resources: 50m/500m CPU, 256Mi/512Mi RAM
+- [x] Worker resources: 50m/500m CPU, 256Mi/1.5Gi RAM (512Mi until 2026-12-27; too small for the YouTube upload step)
 - [x] `NODE_OPTIONS=--max-old-space-size=768` for Node.js heap cap
 - [x] `EXECUTIONS_DATA_PRUNE=true` with 7-day max age (168 hours)
 - [x] `EXECUTIONS_DATA_PRUNE_MAX_COUNT=50000` cap

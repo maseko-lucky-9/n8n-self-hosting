@@ -372,7 +372,9 @@ queue:
     resources:
       limits:
         cpu: 500m
-        memory: 512Mi
+        # The Lodemark YouTube step holds a whole clip in memory several times over;
+        # at 512Mi the worker was OOMKilled on 25 MB clips (2026-12-26 and 27).
+        memory: 1536Mi
       requests:
         cpu: 50m  # LimitRange floor
         memory: 256Mi
