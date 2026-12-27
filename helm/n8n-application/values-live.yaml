@@ -211,6 +211,10 @@ n8n:
   # Structured JSON logging for observability
   logLevel: "info"
   logOutput: "console,file"
+  # Console lines as JSON, so each carries its level. The JSON also carries log metadata,
+  # including projectName (an e-mail address for personal projects): the log collector
+  # must redact it BEFORE this is synced.
+  logFormat: "json"
   # GAP-004: External webhook callback URL (must match ingress hostname)
   webhookUrl: "https://n8n.homelab.local"
 

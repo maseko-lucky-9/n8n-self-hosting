@@ -130,6 +130,8 @@ spec:
               value: {{ .Values.n8n.logLevel | default "info" | quote }}
             - name: N8N_LOG_OUTPUT
               value: {{ .Values.n8n.logOutput | default "console" | quote }}
+            - name: N8N_LOG_FORMAT
+              value: {{ .Values.n8n.logFormat | default "text" | quote }}
             # Bound the logs on the n8n-config emptyDir (64Mi): event log <= 3 x 2 MiB (current +
             # 2 kept), n8n.log <= 2 x 4 MiB (winston maxFiles counts the current file).
             - name: N8N_EVENTBUS_LOGWRITER_MAXFILESIZEINKB
