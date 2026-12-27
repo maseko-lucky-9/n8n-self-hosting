@@ -66,8 +66,13 @@ spec:
               export LC_ALL=C
               DIGEST_HOUR=09   # the 09:45 run also probes the sidecar and looks back further; zero-padded like date +%H
 
-              log() { printf '%s\n' "$*"; }
-              die() { log "FATAL: $*"; exit 1; }
+              # One JSON line per event: log LEVEL TEXT. TEXT is only ever fixed words, validated
+              # values or clean() output, so it holds no quote, backslash or newline.
+              log() {
+                printf '{"level":"%s","time":"%s","component":"watchdog","msg":"%s"}\n' \
+                  "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2"
+              }
+              die() { log error "FATAL: $*"; exit 1; }
               # valid VALUE CHARS ERE: VALUE is non-empty, uses only the bracket-class
               # CHARS (so never a newline) and matches ERE in full.
               valid() { case $1 in ''|*[!$2]*) return 1 ;; esac; printf '%s\n' "$1" | grep -Eqx -e "$3"; }
@@ -96,7 +101,7 @@ spec:
                 # old watchdog miss its deadline.
                 if out=$(wget -q -T 10 -O /dev/null --post-data "chat_id=${TG_CHAT}&text=${enc}" \
                     "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" 2>&1); then
-                  log "alert sent: $text"
+                  log info "alert sent: $text"
                 else
                   die "telegram send failed (HTTP $(status_of "$out"))"
                 fi
@@ -118,8 +123,9 @@ spec:
               DIGEST=0; [ "$HOUR" = "$DIGEST_HOUR" ] && DIGEST=1
               LOOKBACK=4; [ "$DIGEST" = 1 ] && LOOKBACK=13
               NOW_ITEMS=; DAY_ITEMS=
-              add_now() { NOW_ITEMS="${NOW_ITEMS:+$NOW_ITEMS; }$1"; }
-              add_day() { DAY_ITEMS="${DAY_ITEMS:+$DAY_ITEMS; }$1"; }
+              # add_* LEVEL TEXT: log the finding at its level and queue it for the message.
+              add_now() { log "$1" "$2"; NOW_ITEMS="${NOW_ITEMS:+$NOW_ITEMS; }$2"; }
+              add_day() { log "$1" "$2"; DAY_ITEMS="${DAY_ITEMS:+$DAY_ITEMS; }$2"; }
 
               # (a) failed executions in the lookback window. Nothing else in the cluster reads n8n's
               # execution state, so this check stays on every run.
@@ -127,14 +133,15 @@ spec:
               RES=$(psql -X -h postgres-service -U n8n_watchdog -d n8n -tA -c \
                 "SELECT count(*) FILTER (WHERE status IN ('error','crashed','canceled')) \
                  ||'|'|| COALESCE((max(id) FILTER (WHERE status IN ('error','crashed','canceled')))::text, '0') \
-                 FROM execution_entity WHERE \"workflowId\"='$WF_ID' AND \"startedAt\" > now() - interval '$LOOKBACK hours';")
+                 FROM execution_entity WHERE \"workflowId\"='$WF_ID' AND \"startedAt\" > now() - interval '$LOOKBACK hours';" 2>/dev/null)
+              PSQL_RC=$?   # psql's own error text has no level; the exit code is logged instead
               if valid "$RES" '0-9|' '[0-9]{1,9}\|[0-9]{1,12}'; then
                 ERRS=${RES%%|*}; LAST_ID=${RES#*|}
-                [ "$ERRS" -gt 0 ] && add_now "$ERRS failed execution(s) of workflow $WF_ID in the last ${LOOKBACK}h, latest id $LAST_ID"
-                log "hour=$HOUR lookback=${LOOKBACK}h failed=$ERRS"
+                [ "$ERRS" -gt 0 ] && add_now error "$ERRS failed execution(s) of workflow $WF_ID in the last ${LOOKBACK}h, latest id $LAST_ID"
+                log info "hour=$HOUR lookback=${LOOKBACK}h failed=$ERRS"
               else
-                add_now "n8n database query failed"
-                log "hour=$HOUR database query failed"
+                add_now error "n8n database query failed"
+                log info "hour=$HOUR database query failed (psql exit $PSQL_RC)"
               fi
 
               if [ "$DIGEST" = 1 ]; then
@@ -143,18 +150,18 @@ spec:
                 fetch "$SIDECAR_URL/healthz/session?account=$ACCOUNT"
                 case $STATUS in
                   200) ;;
-                  401) add_day "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
-                  502) add_day "sidecar cannot reach TikTok (session check HTTP 502)" ;;
-                  503) add_day "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
-                  000) add_day "sidecar down (session check HTTP 000)" ;;
-                  *) add_day "sidecar session check failed (HTTP $STATUS)" ;;
+                  401) add_day warning "cookie expired - run make refresh-cookies with ACCOUNT reelsmith" ;;
+                  502) add_day warning "sidecar cannot reach TikTok (session check HTTP 502)" ;;
+                  503) add_day warning "no cookie on the sidecar - run make refresh-cookies with ACCOUNT reelsmith (session check HTTP 503)" ;;
+                  000) add_day error "sidecar down (session check HTTP 000)" ;;
+                  *) add_day error "sidecar session check failed (HTTP $STATUS)" ;;
                 esac
-                log "session=$STATUS"
+                log info "session=$STATUS"
               fi
 
               MSG=$NOW_ITEMS
               if [ "$DIGEST" = 1 ] && [ -n "$DAY_ITEMS" ]; then MSG="${MSG:+$MSG; }daily: $DAY_ITEMS"; fi
-              if [ -z "$MSG" ]; then log "ok: no alert"; exit 0; fi
+              if [ -z "$MSG" ]; then log info "ok: no alert"; exit 0; fi
               send "Reelsmith watchdog: $MSG"
           resources:
             requests: { cpu: 50m, memory: 64Mi }   # namespace LimitRange min cpu = 50m

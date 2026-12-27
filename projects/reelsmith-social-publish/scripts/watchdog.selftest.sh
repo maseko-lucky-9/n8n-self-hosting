@@ -172,6 +172,12 @@ run() {
   # Every run: no secret and no Telegram URL in the job log.
   case $OUT in *"$FAKE_TOKEN"*|*api.telegram.org*|*stub-db-password*) fail "output leaks the token, URL or DB password: $OUT" ;; *) pass ;; esac
   case $OUT in *"stub wget: unexpected"*) fail "script called wget in an unexpected way: $OUT" ;; *) pass ;; esac
+  # Every line of the job log is a JSON object with a level.
+  if printf '%s\n' "$OUT" | python3 -c 'import json, sys
+for line in sys.stdin.read().splitlines():
+    row = json.loads(line)
+    assert row["level"] in ("info", "warning", "error") and row["time"] and row["msg"]' 2>/dev/null; then pass
+  else fail "a log line is not JSON with a level: $OUT"; fi
 }
 
 count() { if [ -f "$state/$1" ]; then wc -l < "$state/$1" | tr -d ' '; else echo 0; fi; }
@@ -218,6 +224,15 @@ PY
   then pass; else fail "message failed the sanitisation check"; fi
 }
 expect_out() { case $OUT in *"$1"*) pass ;; *) fail "output lacks '$1': $OUT" ;; esac; }
+# expect_level LEVEL TEXT: the line holding TEXT is logged at LEVEL.
+expect_level() {
+  case $(printf '%s\n' "$OUT" | grep -F -- "$2" || true) in
+    '{"level":"'"$1"'",'*) pass ;;
+    *) fail "'$2' is not logged as $1: $OUT" ;;
+  esac
+}
+# No finding and no fatal line: nothing above info.
+expect_quiet() { case $OUT in *'"level":"error"'*|*'"level":"warning"'*) fail "unexpected error or warning: $OUT" ;; *) pass ;; esac; }
 psql_args() { cat "$state/psql.calls" 2>/dev/null || true; }
 expect_sql() { case $(psql_args) in *"$1"*) pass ;; *) fail "psql call lacks '$1'" ;; esac; }
 expect_sql_count() {
@@ -229,6 +244,7 @@ expect_sql_count() {
 # Healthy run off the 09:45 run: no alert, no sidecar calls, 4h error window, timeouts set.
 run healthy_15
 expect_rc 0; expect_sends 0; expect_out "ok: no alert"; expect_count sidecar.count 0; expect_count psql.count 1
+expect_quiet
 expect_sql "interval '4 hours'"
 # Both aggregates (failed count, latest failed id) use the full status filter.
 expect_sql_count "status IN ('error','crashed','canceled'))" 2
@@ -255,10 +271,12 @@ expect_msg "in the last 4h"
 # A database failure alerts on every run.
 run db_down_15 STUB_PSQL_RC=2
 expect_rc 0; expect_sends 1; expect_msg "n8n database query failed"
+expect_level error '"msg":"n8n database query failed"'; expect_out "(psql exit 2)"
 
 # (b) cookie expired: 09:45 run only.
 run cookie_401_09 FAKE_HOUR=09 STUB_SESSION=401
 expect_rc 0; expect_sends 1; expect_msg "cookie expired - run make refresh-cookies with ACCOUNT reelsmith"; expect_clean_message
+expect_level warning '"msg":"cookie expired'
 run cookie_401_15 STUB_SESSION=401
 expect_rc 0; expect_sends 0; expect_count sidecar.count 0
 
@@ -266,6 +284,7 @@ expect_rc 0; expect_sends 0; expect_count sidecar.count 0
 # any other session status.
 run sidecar_unreachable_09 FAKE_HOUR=09 STUB_SESSION=000
 expect_rc 0; expect_sends 1; expect_msg_is "Reelsmith watchdog: daily: sidecar down (session check HTTP 000)"
+expect_level error '"msg":"sidecar down'
 run session_502_09 FAKE_HOUR=09 STUB_SESSION=502
 expect_rc 0; expect_sends 1; expect_msg "sidecar cannot reach TikTok (session check HTTP 502)"; expect_no_msg "sidecar down"; expect_no_msg "cookie"
 run no_cookie_503_09 FAKE_HOUR=09 STUB_SESSION=503
@@ -288,6 +307,7 @@ ALL_BAD=(STUB_PSQL_OUT='1|77' STUB_SESSION=401)
 run digest_combined_09 FAKE_HOUR=09 "${ALL_BAD[@]}"
 expect_rc 0; expect_sends 1; expect_clean_message
 expect_msg_is "Reelsmith watchdog: 1 failed execution(s) of workflow SKLkX5qUDYLlWTxo in the last 13h, latest id 77; daily: cookie expired - run make refresh-cookies with ACCOUNT reelsmith"
+expect_level error '"msg":"1 failed execution(s)'
 # ... and the other runs report only the failed execution, never the sidecar.
 for h in 12 15 18 21; do
   run "digest_skipped_$h" FAKE_HOUR=$h "${ALL_BAD[@]}"
@@ -319,6 +339,7 @@ expect_rc 1; expect_sends 0; expect_out "TG_TOKEN is missing or malformed"
 # A failed send exits 1 and prints only the HTTP status (the stub's stderr carries the URL).
 run send_fails_400 STUB_PSQL_OUT='1|5' STUB_TG=400
 expect_rc 1; expect_out "FATAL: telegram send failed (HTTP 400)"
+expect_level error "FATAL: telegram send failed"
 run send_fails_unreachable STUB_PSQL_OUT='1|5' STUB_TG=000
 expect_rc 1; expect_out "FATAL: telegram send failed (HTTP 000)"
 
