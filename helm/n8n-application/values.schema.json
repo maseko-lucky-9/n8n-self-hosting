@@ -54,6 +54,10 @@
           "type": "string",
           "enum": ["debug", "info", "warn", "error"]
         },
+        "logFormat": {
+          "type": "string",
+          "enum": ["text", "json"]
+        },
         "logOutput": {
           "type": "string"
         },

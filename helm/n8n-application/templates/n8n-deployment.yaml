@@ -160,6 +160,8 @@ spec:
               value: {{ .Values.n8n.logLevel | default "info" | quote }}
             - name: N8N_LOG_OUTPUT
               value: {{ .Values.n8n.logOutput | default "console" | quote }}
+            - name: N8N_LOG_FORMAT
+              value: {{ .Values.n8n.logFormat | default "text" | quote }}
             # Diagnostics and telemetry
             - name: N8N_DIAGNOSTICS_ENABLED
               value: "false"
