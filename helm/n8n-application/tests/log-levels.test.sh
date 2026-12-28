@@ -14,6 +14,7 @@ grep -F 'args: ["--no-collector.wal"]' "$tmp/pg.yaml" >/dev/null || fail "export
 for t in n8n-deployment n8n-worker-deployment; do
   render --show-only "templates/$t.yaml" >"$tmp/$t.yaml"
   grep -A1 -F -- '- name: N8N_LOG_FORMAT' "$tmp/$t.yaml" | grep -F 'value: "json"' >/dev/null || fail "$t: console log is not JSON"
+  grep -A1 -F -- '- name: N8N_OTEL_ENABLED' "$tmp/$t.yaml" | grep -F 'value: "false"' >/dev/null || fail "$t: tracing is not switched off"
 done
 
 mkdir "$tmp/bin"

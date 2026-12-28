@@ -66,6 +66,10 @@ extraEnv:
     value: "--max-old-space-size=768"
   - name: N8N_METRICS
     value: "true"
+  # Tracing is on in n8n's stored settings and sends to localhost:4318, where nothing listens:
+  # one "OpenTelemetry diagnostics error" per run on both pods. This beats the stored setting.
+  - name: N8N_OTEL_ENABLED
+    value: "false"
   # n8n 2.x: trust nginx ingress X-Forwarded-For header (1 proxy hop).
   # Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
   # on every request, blocking login with a 500 before auth runs.
@@ -226,7 +230,7 @@ postgres:
     pullPolicy: IfNotPresent
   resources:
     limits:
-      cpu: 250m
+      cpu: 500m  # throttled in half of all periods at 250m (28 Dec 2026)
       memory: 512Mi
     requests:
       cpu: 50m
